@@ -1,0 +1,683 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Dynamic Font Family Customization */
+html[data-font='gothic'],
+html[data-font='gothic'] body,
+html[data-font='gothic'] .font-editorial {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans JP', 'M PLUS 1p', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif;
+}
+
+html[data-font='rounded'],
+html[data-font='rounded'] body,
+html[data-font='rounded'] .font-editorial {
+  font-family: 'M PLUS Rounded 1c', 'Plus Jakarta Sans', 'Noto Sans JP', sans-serif;
+}
+
+html[data-font='serif'],
+html[data-font='serif'] body,
+html[data-font='serif'] .font-editorial {
+  font-family: 'Shippori Mincho', 'Noto Sans JP', 'Yu Mincho', serif;
+  letter-spacing: -0.01em;
+}
+
+/* Global Accent Color Overrides mapped onto Tailwind purple/violet tokens */
+html[data-accent='blue'] {
+  --color-purple-50: #eff6ff;
+  --color-purple-100: #dbeafe;
+  --color-purple-200: #bfdbfe;
+  --color-purple-300: #93c5fd;
+  --color-purple-400: #60a5fa;
+  --color-purple-500: #3b82f6;
+  --color-purple-600: #2563eb;
+  --color-purple-700: #1d4ed8;
+  --color-purple-800: #1e40af;
+  --color-purple-900: #1e3a8a;
+  --color-purple-950: #172554;
+  --color-violet-400: #38bdf8;
+  --color-violet-500: #0284c7;
+  --color-violet-600: #0369a1;
+  --color-violet-700: #075985;
+}
+
+html[data-accent='pink'] {
+  --color-purple-50: #fdf2f8;
+  --color-purple-100: #fce7f3;
+  --color-purple-200: #fbcfe8;
+  --color-purple-300: #f9a8d4;
+  --color-purple-400: #f472b6;
+  --color-purple-500: #ec4899;
+  --color-purple-600: #db2777;
+  --color-purple-700: #be185d;
+  --color-purple-800: #9d174d;
+  --color-purple-900: #831843;
+  --color-purple-950: #500724;
+  --color-violet-400: #fb7185;
+  --color-violet-500: #f43f5e;
+  --color-violet-600: #e11d48;
+  --color-violet-700: #be123c;
+}
+
+html[data-accent='emerald'] {
+  --color-purple-50: #ecfdf5;
+  --color-purple-100: #d1fae5;
+  --color-purple-200: #a7f3d0;
+  --color-purple-300: #6ee7b7;
+  --color-purple-400: #34d399;
+  --color-purple-500: #10b981;
+  --color-purple-600: #059669;
+  --color-purple-700: #047857;
+  --color-purple-800: #065f46;
+  --color-purple-900: #064e3b;
+  --color-purple-950: #022c22;
+  --color-violet-400: #2dd4bf;
+  --color-violet-500: #14b8a6;
+  --color-violet-600: #0d9488;
+  --color-violet-700: #0f766e;
+}
+
+html[data-accent='amber'] {
+  --color-purple-50: #fffbeb;
+  --color-purple-100: #fef3c7;
+  --color-purple-200: #fde68a;
+  --color-purple-300: #fcd34d;
+  --color-purple-400: #d97706;
+  --color-purple-500: #b45309;
+  --color-purple-600: #92400e;
+  --color-purple-700: #78350f;
+  --color-purple-800: #5c2d0c;
+  --color-purple-900: #451a03;
+  --color-purple-950: #291103;
+  --color-violet-400: #ca8a04;
+  --color-violet-500: #a16207;
+  --color-violet-600: #854d0e;
+  --color-violet-700: #713f12;
+}
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans JP', 'M PLUS 1p', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: #FAF7FF;
+    color: #241738;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  .dark body {
+    background-color: #120D1D;
+    color: #F7F3FF;
+  }
+}
+
+.font-editorial {
+  letter-spacing: -0.02em;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.font-7seg {
+  font-family: 'DSEG7-Classic', 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-ipa {
+  font-family: 'Noto Sans', 'Charis SIL', 'DejaVu Sans', 'Lucida Sans Unicode', 'Segoe UI', sans-serif;
+  font-variant-ligatures: none;
+  letter-spacing: 0.015em;
+}
+
+/* Base Canvas Atmospheres */
+.warm-canvas-bg,
+.luxury-canvas-bg {
+  background-color: #FAF7FF;
+  background-image:
+    radial-gradient(ellipse 85% 55% at 10% 0%, rgba(196, 181, 253, 0.34), transparent 64%),
+    radial-gradient(ellipse 70% 50% at 92% 8%, rgba(216, 180, 254, 0.28), transparent 60%),
+    radial-gradient(ellipse 75% 45% at 50% 100%, rgba(167, 139, 250, 0.16), transparent 65%);
+}
+
+html[data-accent='blue'] .warm-canvas-bg,
+html[data-accent='blue'] .luxury-canvas-bg {
+  background-color: #F4F8FF;
+  background-image:
+    linear-gradient(45deg, rgba(59, 130, 246, 0.08) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(59, 130, 246, 0.08) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(59, 130, 246, 0.08) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(59, 130, 246, 0.08) 75%),
+    radial-gradient(ellipse 85% 55% at 10% 0%, rgba(147, 197, 253, 0.3), transparent 64%);
+  background-size: 24px 24px, 24px 24px, 24px 24px, 24px 24px, 100% 100%;
+}
+
+html[data-accent='pink'] .warm-canvas-bg,
+html[data-accent='pink'] .luxury-canvas-bg {
+  background-color: #FFF7FB;
+  background-image:
+    repeating-linear-gradient(45deg, rgba(236, 72, 153, 0.06) 0, rgba(236, 72, 153, 0.06) 12px, transparent 0, transparent 24px),
+    radial-gradient(ellipse 85% 55% at 10% 0%, rgba(249, 168, 212, 0.28), transparent 64%);
+  background-size: auto, 100% 100%;
+}
+
+html[data-accent='emerald'] .warm-canvas-bg,
+html[data-accent='emerald'] .luxury-canvas-bg {
+  background-color: #F4FBF8;
+  background-image:
+    radial-gradient(circle, rgba(16, 185, 129, 0.16) 1.5px, transparent 1.5px),
+    radial-gradient(ellipse 85% 55% at 10% 0%, rgba(110, 231, 183, 0.26), transparent 64%);
+  background-size: 18px 18px, 100% 100%;
+}
+
+html[data-accent='amber'] .warm-canvas-bg,
+html[data-accent='amber'] .luxury-canvas-bg {
+  background-color: #FCF9F2;
+  background-image:
+    linear-gradient(0deg, rgba(217, 119, 6, 0.07) 50%, transparent 50%),
+    radial-gradient(ellipse 85% 55% at 10% 0%, rgba(252, 211, 77, 0.24), transparent 64%);
+  background-size: 100% 16px, 100% 100%;
+}
+
+.dark .warm-canvas-bg,
+.dark .luxury-canvas-bg {
+  background-color: #120D1D;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 14% 0%, rgba(139, 92, 246, 0.22), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 10%, rgba(168, 85, 247, 0.17), transparent 58%),
+    radial-gradient(ellipse 85% 45% at 50% 100%, rgba(109, 40, 217, 0.15), transparent 65%);
+}
+
+html[data-accent='blue'].dark .warm-canvas-bg,
+html[data-accent='blue'].dark .luxury-canvas-bg {
+  background-color: #0B1324;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 14% 0%, rgba(59, 130, 246, 0.22), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 10%, rgba(14, 165, 233, 0.16), transparent 58%);
+}
+
+html[data-accent='pink'].dark .warm-canvas-bg,
+html[data-accent='pink'].dark .luxury-canvas-bg {
+  background-color: #1B0D18;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 14% 0%, rgba(236, 72, 153, 0.2), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 10%, rgba(244, 63, 94, 0.16), transparent 58%);
+}
+
+html[data-accent='emerald'].dark .warm-canvas-bg,
+html[data-accent='emerald'].dark .luxury-canvas-bg {
+  background-color: #091713;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 14% 0%, rgba(16, 185, 129, 0.2), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 10%, rgba(20, 184, 166, 0.15), transparent 58%);
+}
+
+html[data-accent='amber'].dark .warm-canvas-bg,
+html[data-accent='amber'].dark .luxury-canvas-bg {
+  background-color: #17120B;
+  background-image:
+    radial-gradient(ellipse 80% 55% at 14% 0%, rgba(217, 119, 6, 0.2), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 10%, rgba(180, 83, 9, 0.15), transparent 58%);
+}
+
+/* Design Style Mood Personalities */
+html[data-style='cool'] .rounded-3xl {
+  border-radius: 1rem;
+}
+html[data-style='cool'] .rounded-2xl {
+  border-radius: 0.65rem;
+}
+
+html[data-style='cute'] .rounded-3xl {
+  border-radius: 2rem;
+}
+html[data-style='cute'] .rounded-2xl {
+  border-radius: 1.35rem;
+}
+
+html[data-style='stylish'] .rounded-3xl {
+  border-radius: 1.35rem;
+  box-shadow: 0 10px 30px -12px rgba(36, 23, 56, 0.12), inset 0 1px 0 rgba(217, 175, 96, 0.25);
+}
+
+/* RPG Faint Arcane Grid Backdrop */
+.rpg-grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(139, 92, 246, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(139, 92, 246, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.dark .rpg-grid-backdrop {
+  background-image:
+    linear-gradient(to right, rgba(196, 181, 253, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(196, 181, 253, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+/* Pale Violet / Amethyst Chronograph Glow */
+.digital-glow-amber {
+  text-shadow: 0 2px 14px rgba(139, 92, 246, 0.32), 0 0 24px rgba(168, 85, 247, 0.18);
+}
+
+.dark .digital-glow-amber {
+  text-shadow: 0 0 22px rgba(196, 181, 253, 0.58), 0 0 42px rgba(139, 92, 246, 0.32);
+}
+
+.digital-glow-orange {
+  text-shadow: 0 2px 14px rgba(192, 132, 252, 0.42);
+}
+
+.dark .digital-glow-orange {
+  text-shadow: 0 0 22px rgba(216, 180, 254, 0.65), 0 0 40px rgba(168, 85, 247, 0.32);
+}
+
+/* 3D Flashcard Flip Helpers */
+.perspective-1200 {
+  perspective: 1200px;
+  -webkit-perspective: 1200px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Keyframe Animations */
+@keyframes viewSlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(48px, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes drawerSlideInRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(100%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes drawerSlideOutRight {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes backdropFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes backdropFadeOut {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes modalSlideUpIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-view-slide-in {
+  animation: viewSlideIn 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-drawer-slide-in {
+  animation: drawerSlideInRight 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-drawer-slide-out {
+  animation: drawerSlideOutRight 0.42s cubic-bezier(0.4, 0, 0.2, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-backdrop-fade {
+  animation: backdropFadeIn 0.48s ease-out both;
+  will-change: opacity;
+}
+
+.animate-backdrop-fade-out {
+  animation: backdropFadeOut 0.4s ease-in both;
+  will-change: opacity;
+}
+
+.animate-modal-enter {
+  animation: modalSlideUpIn 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes sunDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(18px, -12px, 0) scale(1.06);
+    opacity: 0.95;
+  }
+}
+
+@keyframes alphabetFall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(var(--rot-start, -12deg));
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--alpha-peak, 0.32);
+  }
+  50% {
+    transform: translate3d(var(--sway-x, 28px), 48vh, 0) rotate(var(--rot-mid, 14deg));
+    opacity: var(--alpha-peak, 0.32);
+  }
+  88% {
+    opacity: var(--alpha-peak, 0.28);
+  }
+  100% {
+    transform: translate3d(calc(var(--sway-x, 28px) * -0.5), 112vh, 0) rotate(var(--rot-end, 36deg));
+    opacity: 0;
+  }
+}
+
+@keyframes cardRiseIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popSpring {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translate3d(0, 6px, 0);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.04) translate3d(0, -1px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+@keyframes rpgRuneSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes xpFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.88);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.05);
+  }
+  80% {
+    opacity: 1;
+    transform: translate3d(0, -18px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -26px, 0) scale(0.95);
+  }
+}
+
+@keyframes shakeGentle {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-5px, 0, 0); }
+  40% { transform: translate3d(5px, 0, 0); }
+  60% { transform: translate3d(-3px, 0, 0); }
+  80% { transform: translate3d(3px, 0, 0); }
+}
+
+.animate-sun-drift {
+  animation: sunDrift 11s ease-in-out infinite;
+}
+
+.animate-alphabet-fall {
+  animation: alphabetFall var(--fall-dur, 14s) linear var(--fall-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-card-enter {
+  animation: cardRiseIn 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-pop-spring {
+  animation: popSpring 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-float-slow {
+  animation: floatSlow 4.5s ease-in-out infinite;
+}
+
+.animate-rune-spin {
+  animation: rpgRuneSpin 48s linear infinite;
+}
+
+.animate-xp-float {
+  animation: xpFloatUp 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-shake-gentle {
+  animation: shakeGentle 0.35s ease-in-out;
+}
+
+/* Authentic Japanese Red Sheet Overlay (赤シート) */
+.red-sheet-film {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.90) 0%, rgba(220, 38, 38, 0.94) 50%, rgba(185, 28, 28, 0.96) 100%);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.3), inset 0 1px 1.5px rgba(255, 255, 255, 0.4);
+  border: 1px solid rgba(254, 202, 202, 0.45);
+}
+
+.dark .red-sheet-film {
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.92) 0%, rgba(190, 18, 60, 0.96) 50%, rgba(136, 19, 55, 0.98) 100%);
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.4), inset 0 1px 1px rgba(255, 255, 255, 0.25);
+  border: 1px solid rgba(251, 113, 133, 0.35);
+}
+
+.red-sheet-sheen {
+  background: linear-gradient(105deg, transparent 20%, rgba(255, 255, 255, 0.24) 38%, transparent 56%);
+}
+
+@keyframes redSheetSlideIn {
+  0% {
+    transform: translateY(-8px) scale(0.97);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes redSheetPeel {
+  0% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(102%);
+    opacity: 0;
+  }
+}
+
+.animate-red-sheet-enter {
+  animation: redSheetSlideIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes pixelConfetti {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.1) rotate(0deg);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(
+        calc(-50% + cos(var(--confetti-angle, 0deg)) * var(--confetti-dist, 120px)),
+        calc(-50% + sin(var(--confetti-angle, 0deg)) * var(--confetti-dist, 120px) + 40px)
+      )
+      scale(0.3)
+      rotate(240deg);
+  }
+}
+
+@keyframes comboFloat {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -40%) scale(0.7);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -65%) scale(1.14);
+  }
+  40% {
+    opacity: 1;
+    transform: translate(-50%, -85%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -145%) scale(0.95);
+  }
+}
+
+.animate-pixel-confetti {
+  animation: pixelConfetti 0.85s cubic-bezier(0.15, 0.85, 0.35, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.animate-combo-float {
+  animation: comboFloat 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(139, 92, 246, 0.25);
+  border-radius: 3px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(196, 181, 253, 0.25);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(196, 181, 253, 0.45);
+}
+
+
+/* Printable Multi-Page A4 Wordbook Export (PDF Output) */
+#leapest-print-root {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  body > *:not(#leapest-print-root) {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #leapest-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .print-word-card {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}
+

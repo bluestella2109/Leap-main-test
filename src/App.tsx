@@ -1,0 +1,977 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { CheckCircle2 } from 'lucide-react';
+import {
+  TimerSettings,
+  WordItem,
+  ScreenDisplayMode,
+  ThemeMode,
+  ExamGoal,
+  AppAppearanceSettings,
+  SavedTimerSnapshot,
+  DEFAULT_TIMER_DISPLAY_PREFS,
+} from './types';
+import { getSavedTimerSnapshot, clearSavedTimerSnapshot } from './utils/timer';
+import {
+  getStoredAppearance,
+  saveAppearance,
+  applyAppearanceToDocument,
+} from './utils/appearance';
+import { getLeapWords, parseCsv, getLatestRawCsvText } from './utils/csv';
+import {
+  getInitialSheetWords,
+  getLastSyncTimestamp,
+  fetchRealtimeGoogleSheetWords,
+  getStoredRawCsvText,
+} from './utils/googleSheets';
+import { HomeScreen } from './components/HomeScreen';
+import { TimerSetupScreen } from './components/TimerSetupScreen';
+import { TimerScreen } from './components/TimerScreen';
+import { SettingsModal } from './components/SettingsModal';
+import { HistoryModal } from './components/HistoryModal';
+import { AdminModal } from './components/AdminModal';
+import { DashboardModal } from './components/DashboardModal';
+import { WordbookScreen } from './components/WordbookScreen';
+import { QuizScreen } from './components/QuizScreen';
+import { ExamModeScreen, ExamScopeInitial } from './components/ExamModeScreen';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { LearnerProfileModal } from './components/LearnerProfileModal';
+import { ExamCountdownModal } from './components/ExamCountdownModal';
+import { MobileBottomNav, MobileNavTab } from './components/MobileBottomNav';
+import { OnboardingGuideModal, ONBOARDING_SEEN_KEY } from './components/OnboardingGuideModal';
+import { FallingAlphabetOverlay } from './components/FallingAlphabetOverlay';
+import { EtymologyReferenceScreen } from './components/EtymologyReferenceScreen';
+import { ConfusableWordsScreen } from './components/ConfusableWordsScreen';
+import { IrregularVerbsScreen } from './components/IrregularVerbsScreen';
+import { PronounsReferenceScreen } from './components/PronounsReferenceScreen';
+import { HamburgerMenuDrawer } from './components/HamburgerMenuDrawer';
+import { QuickDictionaryModal } from './components/QuickDictionaryModal';
+import { autoSyncLeaderboardToSheet } from './utils/rankingService';
+import { getExamGoal, getUserProfile, getLearnerRankInfo } from './utils/history';
+import {
+  getWordOverrides,
+  saveWordOverride,
+  removeWordOverride,
+  clearAllWordOverrides,
+  applyWordOverrides,
+  WordOverrideMap,
+  purgeLegacyMasterWords,
+} from './utils/admin';
+import { getMasteredWords, getWeakWords, getCustomWordLists } from './utils/wordbook';
+
+const STORAGE_KEY = 'vocatimer_leap_settings_v4';
+const THEME_STORAGE_KEY = 'vocatimer_theme_v1';
+
+const DEFAULT_SETTINGS: TimerSettings = {
+  intervalSeconds: 10,
+  cooldownSeconds: 1.0,
+  rangeStart: 1,
+  rangeEnd: 100,
+  displayMode: 'timer_only',
+  studyDirection: 'en_to_jp',
+  soundEnabled: true,
+  soundType: 'chime',
+  soundVolume: 0.8,
+  speechEnabled: false,
+  jpSpeechMode: 'off',
+  showMeaning: true,
+  showExamples: true,
+  meaningTimingMode: 'immediate',
+  meaningDelaySeconds: 2.0,
+  shuffle: false,
+  loop: false,
+  onlyUnmemorized: false,
+  weakWordsOnly: false,
+  displayPrefs: DEFAULT_TIMER_DISPLAY_PREFS,
+  fallingAlphabetEnabled: true,
+};
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {}
+    return 'light';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {}
+  }, [theme]);
+
+  const [appearance, setAppearance] = useState<AppAppearanceSettings>(() => {
+    const initial = getStoredAppearance();
+    applyAppearanceToDocument(initial);
+    return initial;
+  });
+
+  useEffect(() => {
+    applyAppearanceToDocument(appearance);
+    saveAppearance(appearance);
+  }, [appearance]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
+
+  const [settings, setSettings] = useState<TimerSettings>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('vocatimer_leap_settings_v3');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          intervalSeconds: parsed.unrestrictedTimeRange
+            ? Math.max(0.5, Math.min(60, parsed.intervalSeconds || 10))
+            : Math.max(5, Math.min(20, parsed.intervalSeconds || 10)),
+          cooldownSeconds: parsed.cooldownSeconds ?? 1.0,
+          displayMode: parsed.displayMode || 'timer_only',
+          studyDirection: parsed.studyDirection === 'jp_to_en' ? 'jp_to_en' : 'en_to_jp',
+          jpSpeechMode:
+            parsed.jpSpeechMode === 'auto' || parsed.jpSpeechMode === 'manual'
+              ? parsed.jpSpeechMode
+              : 'off',
+          showExamples: parsed.showExamples !== false,
+          onlyUnmemorized: !!parsed.onlyUnmemorized,
+          weakWordsOnly: !!parsed.weakWordsOnly,
+          fallingAlphabetEnabled: parsed.fallingAlphabetEnabled !== false,
+        };
+      }
+    } catch (e) {
+      console.warn('Failed to parse saved settings:', e);
+    }
+    return DEFAULT_SETTINGS;
+  });
+
+  const [view, setView] = useState<
+    | 'home'
+    | 'timer_setup'
+    | 'timer'
+    | 'wordbook'
+    | 'quiz'
+    | 'exam'
+    | 'etymology'
+    | 'confusable'
+    | 'irregular_verbs'
+    | 'pronouns'
+  >('home');
+  const [quizRange, setQuizRange] = useState<{
+    start: number;
+    end: number;
+    onlyUnmemorized?: boolean;
+    customListId?: string;
+  } | null>(null);
+  const [examScope, setExamScope] = useState<ExamScopeInitial | null>(null);
+  const [isExamActive, setIsExamActive] = useState(false);
+  const [examGoal, setExamGoal] = useState<ExamGoal | null>(() => getExamGoal());
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'appearance' | 'display' | 'time' | 'range' | 'audio'>('display');
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isDashboardOpen, setIsDashboardOpen] = useState(false);
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isExamCountdownOpen, setIsExamCountdownOpen] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isQuickSearchOpen, setIsQuickSearchOpen] = useState(false);
+  const [isGuideOpen, setIsGuideOpen] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(ONBOARDING_SEEN_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const [sessionShuffleSeed, setSessionShuffleSeed] = useState(0);
+  const [savedTimerResume, setSavedTimerResume] = useState<SavedTimerSnapshot | null>(() =>
+    getSavedTimerSnapshot()
+  );
+  const [activeTimerResume, setActiveTimerResume] = useState<SavedTimerSnapshot | null>(null);
+
+  // Version counter bumped whenever user marks/unmarks a word as memorized
+  const [masteryVersion, setMasteryVersion] = useState(0);
+  const bumpMasteryVersion = useCallback(() => {
+    setMasteryVersion(v => v + 1);
+    autoSyncLeaderboardToSheet();
+  }, []);
+
+  const userProfile = useMemo(() => getUserProfile(), [masteryVersion, isProfileOpen]);
+  const rankInfo = useMemo(() => getLearnerRankInfo(userProfile.xp || 0), [userProfile.xp]);
+  const masteredCount = useMemo(() => getMasteredWords().size, [masteryVersion]);
+
+  // Background auto-sync of stats to Google Sheets on start
+  useEffect(() => {
+    autoSyncLeaderboardToSheet();
+  }, []);
+
+  // Per-word overrides
+  const [wordOverrides, setWordOverrides] = useState<WordOverrideMap>(() => getWordOverrides());
+
+  // Raw CSV text & Real-time Google Sheet sync
+  const [rawCsvText, setRawCsvText] = useState<string>(() => getStoredRawCsvText() || getLatestRawCsvText());
+  const [sheetWords, setSheetWords] = useState<WordItem[]>(() => getInitialSheetWords());
+  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+  const [lastSyncedTime, setLastSyncedTime] = useState<number | null>(() => getLastSyncTimestamp());
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+
+  // Google Spreadsheet real-time CSV sync
+  const handleSyncSheet = useCallback(async (isManual = true) => {
+    setIsSyncingSheet(true);
+    try {
+      const result = await fetchRealtimeGoogleSheetWords();
+      setSheetWords(result.words);
+      setLastSyncedTime(result.timestamp);
+      setRawCsvText(getStoredRawCsvText() || getLatestRawCsvText());
+      if (isManual) {
+        setSyncFeedback(`スプレッドシートから最新 ${result.words.length} 単語を取得しました`);
+        setTimeout(() => setSyncFeedback(null), 3500);
+      }
+    } catch (err) {
+      console.warn('Realtime Google Sheet fetch error:', err);
+      if (isManual) {
+        setSyncFeedback('スプレッドシートの取得に失敗しました。ローカルデータを使用します。');
+        setTimeout(() => setSyncFeedback(null), 4000);
+      }
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    purgeLegacyMasterWords();
+    handleSyncSheet(false);
+  }, [handleSyncSheet]);
+
+  const handleOpenSettings = useCallback(
+    (tab: 'appearance' | 'display' | 'time' | 'range' | 'audio' = 'display') => {
+      setSettingsTab(tab);
+      setIsSettingsOpen(true);
+    },
+    []
+  );
+
+  const handleStartWithRange = useCallback(
+    (start: number, end: number, onlyUnmem?: boolean, customListId?: string) => {
+      setSettings(prev => ({
+        ...prev,
+        rangeStart: start,
+        rangeEnd: end,
+        onlyUnmemorized: onlyUnmem !== undefined ? onlyUnmem : prev.onlyUnmemorized,
+        customListId: customListId || undefined,
+      }));
+      setView('timer_setup');
+    },
+    []
+  );
+
+  const handleOpenQuiz = useCallback(
+    (start?: number, end?: number, onlyUnmem?: boolean, customListId?: string) => {
+      if (start !== undefined && end !== undefined) {
+        setQuizRange({ start, end, onlyUnmemorized: onlyUnmem, customListId });
+      } else if (customListId) {
+        setQuizRange({ start: 1, end: 2300, onlyUnmemorized: onlyUnmem, customListId });
+      } else {
+        setQuizRange(null);
+      }
+      setView('quiz');
+    },
+    []
+  );
+
+  const handleOpenExam = useCallback((scope?: ExamScopeInitial | null) => {
+    setExamScope(scope || null);
+    setView('exam');
+  }, []);
+
+  const handleOpenSpeedReview = useCallback(() => {
+    setQuizRange({ start: 1, end: 2300, onlyUnmemorized: true });
+    setView('quiz');
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch (e) {
+      console.warn('Failed to save settings:', e);
+    }
+  }, [settings]);
+
+  const masterWords: WordItem[] = useMemo(() => {
+    let base: WordItem[];
+    if (settings.customCsvText && settings.customCsvText.trim()) {
+      const parsed = parseCsv(settings.customCsvText);
+      base = parsed.length > 0 ? parsed : sheetWords.length > 0 ? sheetWords : getLeapWords();
+    } else {
+      base = sheetWords.length > 0 ? sheetWords : getLeapWords();
+    }
+    return applyWordOverrides(base, wordOverrides);
+  }, [settings.customCsvText, sheetWords, wordOverrides]);
+
+  const handleSaveWordOverride = useCallback(
+    (id: number, patch: { word?: string; meaning?: string; example?: string; exampleJp?: string }) => {
+      const updated = saveWordOverride(id, patch);
+      setWordOverrides({ ...updated });
+    },
+    []
+  );
+
+  const handleRemoveWordOverride = useCallback((id: number) => {
+    const updated = removeWordOverride(id);
+    setWordOverrides({ ...updated });
+  }, []);
+
+  const handleClearAllWordOverrides = useCallback(() => {
+    clearAllWordOverrides();
+    setWordOverrides({});
+  }, []);
+
+  useEffect(() => {
+    if (settings.rangeEnd > masterWords.length || settings.rangeEnd < 1) {
+      setSettings(prev => ({
+        ...prev,
+        rangeEnd: Math.max(1, Math.min(prev.rangeEnd, masterWords.length)),
+      }));
+    }
+  }, [masterWords.length, settings.rangeEnd]);
+
+  const sessionWords: WordItem[] = useMemo(() => {
+    let slice: WordItem[];
+
+    if (settings.customListId) {
+      const targetList = getCustomWordLists().find(l => l.id === settings.customListId);
+      if (targetList && targetList.wordIds.length > 0) {
+        const idSet = new Set(targetList.wordIds);
+        slice = masterWords.filter(w => idSet.has(w.id));
+      } else {
+        slice = [];
+      }
+    } else {
+      const startIdx = Math.max(0, settings.rangeStart - 1);
+      const endIdx = Math.min(masterWords.length, settings.rangeEnd);
+      slice = masterWords.slice(startIdx, endIdx);
+
+      if (slice.length === 0) {
+        slice = masterWords.slice(0, Math.min(100, masterWords.length));
+      }
+    }
+
+    if (settings.onlyUnmemorized) {
+      const mastered = getMasteredWords();
+      slice = slice.filter(w => !mastered.has(w.id));
+    }
+
+    if (settings.weakWordsOnly) {
+      slice = getWeakWords(slice);
+    }
+
+    if (settings.shuffle) {
+      const shuffled = [...slice];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      return shuffled;
+    }
+
+    return slice;
+  }, [
+    masterWords,
+    settings.rangeStart,
+    settings.rangeEnd,
+    settings.customListId,
+    settings.shuffle,
+    settings.onlyUnmemorized,
+    settings.weakWordsOnly,
+    sessionShuffleSeed,
+  ]);
+
+  const timerSessionWords: WordItem[] = useMemo(() => {
+    if (activeTimerResume && activeTimerResume.wordIds.length > 0) {
+      const byId = new Map<number, WordItem>();
+      for (const w of masterWords) {
+        byId.set(w.id, w);
+      }
+      const mapped = activeTimerResume.wordIds
+        .map(id => byId.get(id))
+        .filter((w): w is WordItem => Boolean(w));
+      if (mapped.length > 0) return mapped;
+    }
+    return sessionWords;
+  }, [activeTimerResume, masterWords, sessionWords]);
+
+  const handleStart = useCallback(() => {
+    setView('timer_setup');
+  }, []);
+
+  const handleExit = useCallback(() => {
+    setActiveTimerResume(null);
+    setView('home');
+  }, []);
+
+  const handleQuickIntervalChange = useCallback((sec: number) => {
+    setSettings(prev => ({
+      ...prev,
+      intervalSeconds: Math.max(prev.unrestrictedTimeRange ? 0.5 : 5, Math.min(prev.unrestrictedTimeRange ? 60 : 20, sec)),
+    }));
+  }, []);
+
+  const handleQuickRangeChange = useCallback(
+    (start: number, end: number) => {
+      setSettings(prev => ({
+        ...prev,
+        rangeStart: Math.max(1, start),
+        rangeEnd: Math.min(masterWords.length, end),
+      }));
+    },
+    [masterWords.length]
+  );
+
+  const handleDisplayModeChange = useCallback((mode: ScreenDisplayMode) => {
+    setSettings(prev => ({
+      ...prev,
+      displayMode: mode,
+    }));
+  }, []);
+
+  const handleToggleOnlyUnmemorized = useCallback(() => {
+    setSettings(prev => ({
+      ...prev,
+      onlyUnmemorized: !prev.onlyUnmemorized,
+    }));
+  }, []);
+
+  // Keyboard shortcuts on home screen
+  // Global Ctrl+K / Cmd+K Quick Dictionary Shortcut
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickSearchOpen(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  useEffect(() => {
+    const isAnyModalOpen =
+      isSettingsOpen ||
+      isHistoryOpen ||
+      isDashboardOpen ||
+      isAdminOpen ||
+      isLeaderboardOpen ||
+      isProfileOpen ||
+      isExamCountdownOpen ||
+      isGuideOpen ||
+      isMenuOpen ||
+      isQuickSearchOpen;
+    if (view !== 'home' || isAnyModalOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        handleStart();
+      } else if (e.code === 'KeyQ') {
+        e.preventDefault();
+        handleOpenQuiz();
+      } else if (e.code === 'KeyE') {
+        e.preventDefault();
+        handleOpenExam();
+      } else if (e.code === 'KeyP') {
+        e.preventDefault();
+        setIsProfileOpen(true);
+      } else if (e.code === 'KeyS') {
+        e.preventDefault();
+        handleOpenSettings('display');
+      } else if (e.code === 'KeyW') {
+        e.preventDefault();
+        setView('wordbook');
+      } else if (e.code === 'KeyH') {
+        e.preventDefault();
+        setIsHistoryOpen(true);
+      } else if (e.code === 'KeyD') {
+        e.preventDefault();
+        setIsDashboardOpen(true);
+      } else if (e.code === 'KeyA') {
+        e.preventDefault();
+        setIsAdminOpen(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    view,
+    isSettingsOpen,
+    isHistoryOpen,
+    isDashboardOpen,
+    isAdminOpen,
+    isLeaderboardOpen,
+    isProfileOpen,
+    isExamCountdownOpen,
+    isGuideOpen,
+    isMenuOpen,
+    isQuickSearchOpen,
+    handleStart,
+    handleOpenQuiz,
+    handleOpenExam,
+    handleOpenSettings,
+  ]);
+
+  const showMobileBottomNav =
+    view === 'home' ||
+    view === 'timer_setup' ||
+    view === 'wordbook' ||
+    view === 'etymology' ||
+    view === 'confusable' ||
+    view === 'irregular_verbs' ||
+    view === 'pronouns' ||
+    (view === 'exam' && !isExamActive);
+
+  const mobileNavActiveTab: MobileNavTab = isProfileOpen
+    ? 'profile'
+    : view === 'timer_setup'
+    ? 'timer_setup'
+    : view === 'wordbook'
+    ? 'wordbook'
+    : view === 'exam'
+    ? 'exam'
+    : 'home';
+
+  return (
+    <div className="min-h-screen font-sans antialiased relative">
+      <FallingAlphabetOverlay enabled={settings.fallingAlphabetEnabled !== false} />
+      <div key={view} className="animate-view-slide-in">
+        {view === 'home' && (
+          <HomeScreen
+            settings={settings}
+            words={masterWords}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onStart={handleStart}
+            onOpenQuiz={() => handleOpenQuiz()}
+            onOpenExam={() => handleOpenExam()}
+            onOpenProfile={() => setIsProfileOpen(true)}
+            onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+            onOpenSettings={handleOpenSettings}
+            onOpenHistory={() => setIsHistoryOpen(true)}
+            onOpenDashboard={() => setIsDashboardOpen(true)}
+            onOpenWordbook={() => setView('wordbook')}
+            onOpenEtymology={() => setView('etymology')}
+            onOpenConfusable={() => setView('confusable')}
+            onOpenIrregularVerbs={() => setView('irregular_verbs')}
+            onOpenPronouns={() => setView('pronouns')}
+            onOpenAdmin={() => setIsAdminOpen(true)}
+            onOpenGuide={() => setIsGuideOpen(true)}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onOpenQuickSearch={() => setIsQuickSearchOpen(true)}
+            onOpenSpeedReview={handleOpenSpeedReview}
+            examGoal={examGoal}
+            onOpenExamCountdown={() => setIsExamCountdownOpen(true)}
+            onQuickIntervalChange={handleQuickIntervalChange}
+            onQuickRangeChange={handleQuickRangeChange}
+            onDisplayModeChange={handleDisplayModeChange}
+            onToggleOnlyUnmemorized={handleToggleOnlyUnmemorized}
+            onMasteryChanged={bumpMasteryVersion}
+            masteryVersion={masteryVersion}
+            isSyncingSheet={isSyncingSheet}
+            lastSyncedTime={lastSyncedTime}
+            onSyncSheet={() => handleSyncSheet(true)}
+          />
+        )}
+
+        {view === 'timer_setup' && (
+          <TimerSetupScreen
+            words={masterWords}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBack={handleExit}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onOpenAdvancedSettings={() => handleOpenSettings('display')}
+            savedTimerResume={savedTimerResume}
+            onResumeTimer={snapshot => {
+              setSettings(snapshot.settings);
+              setActiveTimerResume(snapshot);
+              setView('timer');
+            }}
+            onDiscardTimerResume={() => {
+              clearSavedTimerSnapshot();
+              setSavedTimerResume(null);
+              setActiveTimerResume(null);
+            }}
+            onStartTimer={newSettings => {
+              clearSavedTimerSnapshot();
+              setSavedTimerResume(null);
+              setActiveTimerResume(null);
+              setSettings(newSettings);
+              setSessionShuffleSeed(s => s + 1);
+              setView('timer');
+            }}
+          />
+        )}
+
+        {view === 'timer' && (
+          <TimerScreen
+            key={activeTimerResume ? `resume-${activeTimerResume.savedAt}` : `fresh-${sessionShuffleSeed}`}
+            words={timerSessionWords}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onExit={handleExit}
+            onDisableUnmemorizedFilter={() => {
+              setActiveTimerResume(null);
+              setSettings(prev => ({
+                ...prev,
+                onlyUnmemorized: false,
+                weakWordsOnly: false,
+                customListId: undefined,
+              }));
+              setView('home');
+            }}
+            onOpenHistory={() => setIsHistoryOpen(true)}
+            onOpenDashboard={() => setIsDashboardOpen(true)}
+            onUpdateDisplayPrefs={prefs =>
+              setSettings(prev => ({ ...prev, displayPrefs: prefs }))
+            }
+            onMasteryChanged={bumpMasteryVersion}
+            resumeSnapshot={activeTimerResume}
+            onSavedSnapshotChange={setSavedTimerResume}
+          />
+        )}
+
+        {view === 'wordbook' && (
+          <WordbookScreen
+            words={masterWords}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onStartWithRange={handleStartWithRange}
+            onStartQuizWithWords={handleOpenQuiz}
+            onOpenExamWithScope={scope => handleOpenExam(scope)}
+            onOpenDashboard={() => setIsDashboardOpen(true)}
+            onMasteryChanged={bumpMasteryVersion}
+            isSyncingSheet={isSyncingSheet}
+            onSyncSheet={() => handleSyncSheet(true)}
+          />
+        )}
+
+        {view === 'quiz' && (
+          <QuizScreen
+            words={masterWords}
+            settings={settings}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onOpenDashboard={() => setIsDashboardOpen(true)}
+            onQuizComplete={bumpMasteryVersion}
+            onMasteryChanged={bumpMasteryVersion}
+            initialRangeStart={quizRange?.start}
+            initialRangeEnd={quizRange?.end}
+            initialOnlyUnmemorized={quizRange?.onlyUnmemorized}
+            initialCustomListId={quizRange?.customListId}
+          />
+        )}
+
+        {view === 'exam' && (
+          <ExamModeScreen
+            words={masterWords}
+            theme={theme}
+            soundVolume={settings.soundVolume}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onExamComplete={bumpMasteryVersion}
+            onMasteryChanged={bumpMasteryVersion}
+            onUpdateExamActive={setIsExamActive}
+            initialScope={examScope}
+          />
+        )}
+
+        {view === 'etymology' && (
+          <EtymologyReferenceScreen
+            words={masterWords}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onMasteryChanged={bumpMasteryVersion}
+          />
+        )}
+
+        {view === 'confusable' && (
+          <ConfusableWordsScreen
+            words={masterWords}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onMasteryChanged={bumpMasteryVersion}
+          />
+        )}
+
+        {view === 'irregular_verbs' && (
+          <IrregularVerbsScreen
+            words={masterWords}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onMasteryChanged={bumpMasteryVersion}
+          />
+        )}
+
+        {view === 'pronouns' && (
+          <PronounsReferenceScreen
+            words={masterWords}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onBackToHome={() => setView('home')}
+            onOpenMenu={() => setIsMenuOpen(true)}
+            onMasteryChanged={bumpMasteryVersion}
+          />
+        )}
+      </div>
+
+      {showMobileBottomNav && (
+        <MobileBottomNav
+          activeTab={mobileNavActiveTab}
+          onSelectHome={() => {
+            setIsProfileOpen(false);
+            setView('home');
+          }}
+          onSelectTimer={() => {
+            setIsProfileOpen(false);
+            setView('timer_setup');
+          }}
+          onSelectWordbook={() => {
+            setIsProfileOpen(false);
+            setView('wordbook');
+          }}
+          onSelectExam={() => {
+            setIsProfileOpen(false);
+            handleOpenExam();
+          }}
+          onSelectProfile={() => setIsProfileOpen(true)}
+        />
+      )}
+
+      {/* Sync Feedback Toast */}
+      {syncFeedback && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-[#2D1F4B] dark:bg-[#23193A] border border-purple-400/70 text-purple-50 text-xs px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2 backdrop-blur-md">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span className="font-medium">{syncFeedback}</span>
+        </div>
+      )}
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        settings={settings}
+        onSave={newSettings => setSettings(newSettings)}
+        theme={theme}
+        onChangeTheme={setTheme}
+        appearance={appearance}
+        onChangeAppearance={setAppearance}
+        totalAvailableWords={masterWords.length}
+        initialTab={settingsTab}
+      />
+
+      {/* History Modal */}
+      <HistoryModal
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        onOpenDashboard={() => setIsDashboardOpen(true)}
+      />
+
+      {/* Analytics & Mastery Dashboard Modal */}
+      <DashboardModal
+        isOpen={isDashboardOpen}
+        onClose={() => setIsDashboardOpen(false)}
+        words={masterWords}
+        onOpenWordbook={() => setView('wordbook')}
+        onOpenQuiz={() => handleOpenQuiz()}
+      />
+
+      {/* Admin Modal */}
+      <AdminModal
+        isOpen={isAdminOpen}
+        onClose={() => setIsAdminOpen(false)}
+        masterWords={masterWords}
+        settings={settings}
+        onUpdateSettings={s => setSettings(s)}
+        isSyncingSheet={isSyncingSheet}
+        lastSyncedTime={lastSyncedTime}
+        onSyncSheet={() => handleSyncSheet(true)}
+        rawCsvText={rawCsvText}
+        wordOverrides={wordOverrides}
+        onSaveWordOverride={handleSaveWordOverride}
+        onRemoveWordOverride={handleRemoveWordOverride}
+        onClearAllWordOverrides={handleClearAllWordOverrides}
+        onForceSyncWithCsv={async () => {
+          await handleSyncSheet(true);
+          setRawCsvText(getStoredRawCsvText() || getLatestRawCsvText());
+        }}
+        onMasteryChanged={bumpMasteryVersion}
+      />
+      {/* Leaderboard Modal */}
+      <LeaderboardModal
+        isOpen={isLeaderboardOpen}
+        onClose={() => setIsLeaderboardOpen(false)}
+        words={masterWords}
+        theme={theme}
+      />
+
+      {/* Learner Profile Modal */}
+      <LearnerProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        words={masterWords}
+        examGoal={examGoal}
+        onOpenExamCountdown={() => {
+          setIsProfileOpen(false);
+          setIsExamCountdownOpen(true);
+        }}
+        onOpenDashboard={() => {
+          setIsProfileOpen(false);
+          setIsDashboardOpen(true);
+        }}
+        onStartWeakTimer={() => {
+          setIsProfileOpen(false);
+          setActiveTimerResume(null);
+          setSettings(prev => ({
+            ...prev,
+            rangeStart: 1,
+            rangeEnd: masterWords.length,
+            weakWordsOnly: true,
+            customListId: undefined,
+          }));
+          setSessionShuffleSeed(s => s + 1);
+          setView('timer');
+        }}
+      />
+
+      {/* Exam Countdown Goal Modal */}
+      <ExamCountdownModal
+        isOpen={isExamCountdownOpen}
+        onClose={() => setIsExamCountdownOpen(false)}
+        currentGoal={examGoal}
+        onGoalChanged={goal => setExamGoal(goal)}
+      />
+
+      {/* First-Time Onboarding Guide Modal */}
+      <OnboardingGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+        onStartTimer={() => setView('timer_setup')}
+        onOpenQuiz={() => handleOpenQuiz()}
+      />
+
+      {/* Global Hamburger Menu Drawer across all screens & devices */}
+      <HamburgerMenuDrawer
+        isOpen={isMenuOpen}
+        onClose={() => setIsMenuOpen(false)}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onStartTimer={() => {
+          setIsMenuOpen(false);
+          setView('timer_setup');
+        }}
+        onOpenWordbook={() => {
+          setIsMenuOpen(false);
+          setView('wordbook');
+        }}
+        onOpenQuickSearch={() => {
+          setIsMenuOpen(false);
+          setIsQuickSearchOpen(true);
+        }}
+        onOpenSpeedReview={() => {
+          setIsMenuOpen(false);
+          handleOpenSpeedReview();
+        }}
+        onOpenEtymology={() => {
+          setIsMenuOpen(false);
+          setView('etymology');
+        }}
+        onOpenConfusable={() => {
+          setIsMenuOpen(false);
+          setView('confusable');
+        }}
+        onOpenIrregularVerbs={() => {
+          setIsMenuOpen(false);
+          setView('irregular_verbs');
+        }}
+        onOpenPronouns={() => {
+          setIsMenuOpen(false);
+          setView('pronouns');
+        }}
+        onOpenQuiz={() => {
+          setIsMenuOpen(false);
+          handleOpenQuiz();
+        }}
+        onOpenExam={() => {
+          setIsMenuOpen(false);
+          handleOpenExam();
+        }}
+        onOpenProfile={() => {
+          setIsMenuOpen(false);
+          setIsProfileOpen(true);
+        }}
+        onOpenExamCountdown={() => {
+          setIsMenuOpen(false);
+          setIsExamCountdownOpen(true);
+        }}
+        onOpenLeaderboard={() => {
+          setIsMenuOpen(false);
+          setIsLeaderboardOpen(true);
+        }}
+        onOpenDashboard={() => {
+          setIsMenuOpen(false);
+          setIsDashboardOpen(true);
+        }}
+        onOpenHistory={() => {
+          setIsMenuOpen(false);
+          setIsHistoryOpen(true);
+        }}
+        onOpenSettings={tab => {
+          setIsMenuOpen(false);
+          handleOpenSettings(tab);
+        }}
+        onOpenAdmin={() => {
+          setIsMenuOpen(false);
+          setIsAdminOpen(true);
+        }}
+        onOpenGuide={() => {
+          setIsMenuOpen(false);
+          setIsGuideOpen(true);
+        }}
+        onSyncSheet={() => handleSyncSheet(true)}
+        isSyncingSheet={isSyncingSheet}
+        rankTitle={rankInfo.title}
+        level={rankInfo.level}
+        xp={userProfile.xp || 0}
+        masteredCount={masteredCount}
+        totalWordsCount={masterWords.length}
+      />
+
+      {/* Global Quick Dictionary Search Modal */}
+      <QuickDictionaryModal
+        isOpen={isQuickSearchOpen}
+        onClose={() => setIsQuickSearchOpen(false)}
+        words={masterWords}
+        onMasteryChanged={bumpMasteryVersion}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix WordFlow Timer",
+  "description": "A minimalist dark-themed study tool that automates English vocabulary drills using CSV files with customizable timed intervals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

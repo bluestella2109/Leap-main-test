@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -14,8 +14,12 @@ import {
   Shuffle,
   Sparkles,
   BookOpen,
+  ListChecks,
+  HelpCircle,
+  Clock,
+  FileCheck2,
+  Layers,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
 import { WordItem, CustomWordList, LEAP_PARTS } from '../types';
 import { parseWordEntries, stripWordMarkup } from '../utils/wordFormat';
 import { getWordPhonetic } from '../utils/phonetics';
@@ -25,15 +29,27 @@ import {
   getMasteredWords,
   getVagueWords,
   getWordBookmarks,
+  getWordMissCounts,
 } from '../utils/wordbook';
-
-type PrintScopeMode = 'filtered' | 'range' | 'part' | 'custom_list' | 'weak';
-type PrintStatusFilter = 'all' | 'unmemorized' | 'not_mastered' | 'mastered' | 'bookmarked';
-type PrintSortMode = 'id_asc' | 'id_desc' | 'alpha_asc' | 'random';
-type PrintLayoutMode = 'detailed_1col' | 'compact_2col' | 'test_en_to_jp' | 'test_jp_to_en';
-type RedSheetInkMode = 'off' | 'bold_only' | 'all';
-type CheckboxCountMode = 0 | 1 | 3;
-type MeaningLimitMode = 1 | 2 | 99;
+import {
+  PrintScopeMode,
+  PrintStatusFilter,
+  PrintSortMode,
+  PrintLayoutMode,
+  SingleTestFormat,
+  RedSheetInkMode,
+  CheckboxCountMode,
+  MeaningLimitMode,
+  OutputBundleMode,
+  TEST_FORMAT_META,
+  PdfRenderSettings,
+  GeneratedPdfQuestion,
+  isTestLayoutMode,
+  parseBoldSegments,
+  extractClozeData,
+  buildPdfTestSections,
+  generateVocabularyPdf,
+} from '../utils/pdfTestGenerator';
 
 interface WordbookPrintModalProps {
   isOpen: boolean;
@@ -44,890 +60,32 @@ interface WordbookPrintModalProps {
   initialScopeLabel?: string;
 }
 
-const PDF_SANS_FONT =
-  "'Plus Jakarta Sans', 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif";
-const PDF_IPA_FONT = "'Noto Sans', 'Charis SIL', 'DejaVu Sans', sans-serif";
-const PDF_MONO_FONT = "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
-
-interface StyledSegment {
-  text: string;
-  isBold: boolean;
-}
-
-interface StyledSpan {
-  text: string;
-  isBold: boolean;
-  width: number;
-}
-
-type StyledLine = StyledSpan[];
-
-interface PreparedMeaningBlock {
-  prefix: string;
-  prefixWidth: number;
-  lines: StyledLine[];
-}
-
-interface PreparedCard {
-  wordId: number;
-  wordText: string;
-  phoneticText: string;
-  phoneticOnNewLine: boolean;
-  wordOnNewLine: boolean;
-  wordLines: string[];
-  meanings: PreparedMeaningBlock[];
-  exampleEnLines: StyledLine[];
-  exampleJpLines: StyledLine[];
-  tipLines: string[];
-  grammarLines: string[];
-  extraLines: string[];
-  noteLines: string[];
-  height: number;
-}
-
-interface PreparedTestRow {
-  wordId: number;
-  wordText: string;
-  phoneticText: string;
-  promptMeanings: PreparedMeaningBlock[];
-  hintLabel: string;
-  height: number;
-}
-
-interface PreparedAnswerItem {
-  wordId: number;
-  wordText: string;
-  meaningLines: StyledLine[];
-  height: number;
-}
-
-function parseBoldSegments(rawText: string): StyledSegment[] {
-  const clean = rawText.replace(/\\/g, '').trim();
-  if (!clean) return [];
-  const parts = clean.split(/(\*\*[^*]+\*\*)/g);
-  const out: StyledSegment[] = [];
-  for (const part of parts) {
-    if (!part) continue;
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      out.push({ text: part.slice(2, -2), isBold: true });
-    } else {
-      out.push({ text: part, isBold: false });
-    }
-  }
-  return out;
-}
-
-function drawRoundedRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
-  ctx.lineTo(x + radius, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
-  ctx.closePath();
-}
-
-function wrapPlainText(ctx: CanvasRenderingContext2D, rawText: string, maxWidth: number): string[] {
-  const text = rawText.trim();
-  if (!text) return [];
-  const paragraphs = text.split(/\r?\n/);
-  const result: string[] = [];
-  const noLineStart = /^[、。）」』】〉》〕・,.;:!?！？%％]/;
-
-  for (const para of paragraphs) {
-    const trimmed = para.trim();
-    if (!trimmed) continue;
-    const tokens = trimmed.match(/[A-Za-z0-9'’_-]+|\s+|[^\sA-Za-z0-9'’_-]/g) || [trimmed];
-    let current = '';
-
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      const isSpace = /^\s+$/.test(token);
-      if (isSpace && current === '') continue;
-
-      const candidate = current + token;
-      if (ctx.measureText(candidate).width <= maxWidth || current === '') {
-        if (current === '' && ctx.measureText(token).width > maxWidth && token.length > 1) {
-          let chunk = '';
-          for (const ch of token) {
-            if (chunk && ctx.measureText(chunk + ch).width > maxWidth) {
-              result.push(chunk);
-              chunk = ch;
-            } else {
-              chunk += ch;
-            }
-          }
-          current = chunk;
-        } else {
-          current = candidate;
-        }
-      } else {
-        if (noLineStart.test(token) && ctx.measureText(current + token).width <= maxWidth + 10) {
-          current += token;
-          continue;
-        }
-        result.push(current.trimEnd());
-        current = isSpace ? '' : token;
-      }
-    }
-    if (current.trim()) {
-      result.push(current.trimEnd());
-    }
-  }
-  return result;
-}
-
-function wrapStyledSegments(
-  ctx: CanvasRenderingContext2D,
-  rawText: string,
-  maxWidth: number,
-  baseFont: string,
-  boldFont: string
-): StyledLine[] {
-  const segments = parseBoldSegments(rawText);
-  if (segments.length === 0) return [];
-
-  interface StyledToken {
-    text: string;
-    isBold: boolean;
-    width: number;
-    isSpace: boolean;
-  }
-
-  const tokens: StyledToken[] = [];
-  for (const seg of segments) {
-    const pieces = seg.text.match(/[A-Za-z0-9'’_-]+|\s+|[^\sA-Za-z0-9'’_-]/g) || [seg.text];
-    ctx.font = seg.isBold ? boldFont : baseFont;
-    for (const piece of pieces) {
-      const isSpace = /^\s+$/.test(piece);
-      tokens.push({
-        text: piece,
-        isBold: seg.isBold,
-        width: ctx.measureText(piece).width,
-        isSpace,
-      });
-    }
-  }
-
-  const lines: StyledLine[] = [];
-  let currentLine: StyledSpan[] = [];
-  let currentWidth = 0;
-  const noLineStart = /^[、。）」』】〉》〕・,.;:!?！？%％]/;
-
-  const pushTokenToLine = (tok: { text: string; isBold: boolean; width: number }) => {
-    const last = currentLine[currentLine.length - 1];
-    if (last && last.isBold === tok.isBold) {
-      last.text += tok.text;
-      last.width += tok.width;
-    } else {
-      currentLine.push({ text: tok.text, isBold: tok.isBold, width: tok.width });
-    }
-    currentWidth += tok.width;
-  };
-
-  const commitLine = () => {
-    while (currentLine.length > 0 && /^\s+$/.test(currentLine[currentLine.length - 1].text)) {
-      currentLine.pop();
-    }
-    if (currentLine.length > 0) {
-      lines.push(currentLine);
-    }
-    currentLine = [];
-    currentWidth = 0;
-  };
-
-  for (const tok of tokens) {
-    if (tok.isSpace && currentLine.length === 0) continue;
-
-    if (currentWidth + tok.width <= maxWidth || currentLine.length === 0) {
-      if (currentLine.length === 0 && tok.width > maxWidth && tok.text.length > 1) {
-        ctx.font = tok.isBold ? boldFont : baseFont;
-        for (const ch of tok.text) {
-          const cw = ctx.measureText(ch).width;
-          if (currentWidth > 0 && currentWidth + cw > maxWidth) {
-            commitLine();
-          }
-          pushTokenToLine({ text: ch, isBold: tok.isBold, width: cw });
-        }
-      } else {
-        pushTokenToLine(tok);
-      }
-    } else {
-      if (noLineStart.test(tok.text) && currentWidth + tok.width <= maxWidth + 10) {
-        pushTokenToLine(tok);
-        continue;
-      }
-      commitLine();
-      if (!tok.isSpace) {
-        pushTokenToLine(tok);
-      }
-    }
-  }
-
-  if (currentLine.length > 0) {
-    commitLine();
-  }
-  return lines;
-}
-
-function drawStyledLine(
-  ctx: CanvasRenderingContext2D,
-  line: StyledLine,
-  x: number,
-  y: number,
-  baseFont: string,
-  boldFont: string,
-  baseColor: string,
-  boldColor: string
-) {
-  let curX = x;
-  for (const span of line) {
-    ctx.font = span.isBold ? boldFont : baseFont;
-    ctx.fillStyle = span.isBold ? boldColor : baseColor;
-    ctx.fillText(span.text, curX, y);
-    curX += span.width;
-  }
-}
-
-interface CardRenderOptions {
-  showWordId: boolean;
-  showPhonetics: boolean;
-  showPosTags: boolean;
-  meaningLimit: MeaningLimitMode;
-  showExampleEn: boolean;
-  showExampleJp: boolean;
-  showMemoryTip: boolean;
-  showGrammarNote: boolean;
-  showDerivativesIdioms: boolean;
-  showPersonalNote: boolean;
-  checkboxCount: CheckboxCountMode;
-  redSheetMode: RedSheetInkMode;
-  userNotes: Record<number, string>;
-}
-
-function prepareWordCard(
-  ctx: CanvasRenderingContext2D,
-  w: WordItem,
-  cardWidth: number,
-  compact: boolean,
-  opts: CardRenderOptions
-): PreparedCard {
-  const padX = compact ? 12 : 14;
-  const padY = compact ? 10 : 12;
-  const innerW = cardWidth - padX * 2;
-  const checkboxReserve =
-    opts.checkboxCount === 3 ? 52 : opts.checkboxCount === 1 ? 20 : 0;
-  const headerAvailW = innerW - checkboxReserve;
-
-  const idLabel = opts.showWordId ? `No.${w.id}` : '';
-  ctx.font = `700 11px ${PDF_MONO_FONT}`;
-  const idW = idLabel ? ctx.measureText(idLabel).width : 0;
-
-  const wordText = stripWordMarkup(w.word);
-  const wordFontSize = compact ? 15 : 17;
-  ctx.font = `800 ${wordFontSize}px ${PDF_SANS_FONT}`;
-  const wordW = ctx.measureText(wordText).width;
-
-  const phoneticText = opts.showPhonetics ? getWordPhonetic(w) : '';
-  ctx.font = `400 11px ${PDF_IPA_FONT}`;
-  const phoneticW = phoneticText ? ctx.measureText(phoneticText).width : 0;
-
-  const idGap = idLabel ? 8 : 0;
-  let wordOnNewLine = false;
-  let phoneticOnNewLine = false;
-  let wordLines = [wordText];
-
-  if (idW + idGap + wordW > headerAvailW) {
-    if (idLabel) {
-      wordOnNewLine = true;
-    }
-    ctx.font = `800 ${wordFontSize}px ${PDF_SANS_FONT}`;
-    wordLines = wrapPlainText(ctx, wordText, idLabel ? innerW : headerAvailW);
-    if (phoneticText) {
-      const lastWordLineW = ctx.measureText(wordLines[wordLines.length - 1] || '').width;
-      const availForPhonetic = idLabel ? innerW : headerAvailW;
-      phoneticOnNewLine = lastWordLineW + 8 + phoneticW > availForPhonetic;
-    }
-  } else if (phoneticText && idW + idGap + wordW + 8 + phoneticW > headerAvailW) {
-    phoneticOnNewLine = true;
-  }
-
-  let headerH = wordOnNewLine
-    ? 16 + wordLines.length * (wordFontSize + 4)
-    : wordLines.length * (wordFontSize + 5);
-  if (phoneticText && phoneticOnNewLine) {
-    headerH += 15;
-  }
-
-  const entries = parseWordEntries(w);
-  const meaningFontSize = compact ? 11 : 12;
-  const meaningLineH = compact ? 16 : 18;
-  const meaningBaseFont = `500 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-  const meaningBoldFont = `800 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-  const meanings: PreparedMeaningBlock[] = [];
-  let meaningsH = 0;
-
-  for (const entry of entries.slice(0, opts.meaningLimit)) {
-    const prefixParts: string[] = [];
-    if (entry.circledNum) prefixParts.push(entry.circledNum);
-    if (opts.showPosTags && entry.posTag) prefixParts.push(entry.posTag);
-    const prefix = prefixParts.length > 0 ? `${prefixParts.join(' ')} ` : '';
-
-    ctx.font = `700 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-    const prefixW = prefix ? Math.min(ctx.measureText(prefix).width, innerW * 0.42) : 0;
-
-    const lines = wrapStyledSegments(
-      ctx,
-      entry.meaningText,
-      Math.max(80, innerW - prefixW),
-      meaningBaseFont,
-      meaningBoldFont
-    );
-    const safeLines: StyledLine[] =
-      lines.length > 0
-        ? lines
-        : [[{ text: stripWordMarkup(entry.meaningText), isBold: false, width: 40 }]];
-    meanings.push({ prefix, prefixWidth: prefixW, lines: safeLines });
-    meaningsH += 3 + safeLines.length * meaningLineH;
-  }
-
-  const firstEx = opts.showExampleEn || opts.showExampleJp ? entries.find(e => e.exampleEn || e.exampleJp) : undefined;
-  let exampleEnLines: StyledLine[] = [];
-  let exampleJpLines: StyledLine[] = [];
-  let exampleH = 0;
-
-  if (firstEx) {
-    if (opts.showExampleEn && firstEx.exampleEn) {
-      exampleEnLines = wrapStyledSegments(
-        ctx,
-        firstEx.exampleEn,
-        innerW,
-        `500 11px ${PDF_SANS_FONT}`,
-        `800 11px ${PDF_SANS_FONT}`
-      );
-    }
-    if (opts.showExampleJp && firstEx.exampleJp) {
-      exampleJpLines = wrapStyledSegments(
-        ctx,
-        firstEx.exampleJp,
-        innerW,
-        `400 11px ${PDF_SANS_FONT}`,
-        `700 11px ${PDF_SANS_FONT}`
-      );
-    }
-    if (exampleEnLines.length > 0 || exampleJpLines.length > 0) {
-      exampleH =
-        11 +
-        exampleEnLines.length * 16 +
-        (exampleJpLines.length > 0
-          ? (exampleEnLines.length > 0 ? 2 : 0) + exampleJpLines.length * 16
-          : 0);
-    }
-  }
-
-  const needInsights =
-    opts.showMemoryTip || opts.showGrammarNote || opts.showDerivativesIdioms;
-  const insights = needInsights ? getWordInsights(w) : null;
-
-  let tipLines: string[] = [];
-  let tipH = 0;
-  if (opts.showMemoryTip && insights?.memoryTip) {
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    tipLines = wrapPlainText(ctx, `覚え方: ${insights.memoryTip}`, innerW);
-    if (tipLines.length > 0) tipH = 5 + tipLines.length * 14;
-  }
-
-  let grammarLines: string[] = [];
-  let grammarH = 0;
-  if (opts.showGrammarNote && insights?.grammarNote) {
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    grammarLines = wrapPlainText(ctx, `語法・備考: ${insights.grammarNote}`, innerW);
-    if (grammarLines.length > 0) grammarH = 4 + grammarLines.length * 14;
-  }
-
-  let extraLines: string[] = [];
-  let extraH = 0;
-  if (opts.showDerivativesIdioms && insights) {
-    const parts: string[] = [];
-    if (insights.derivatives.length > 0) {
-      parts.push(
-        `派生: ${insights.derivatives
-          .slice(0, 3)
-          .map(d => `${d.word}(${d.meaning})`)
-          .join(' / ')}`
-      );
-    }
-    if (insights.idioms.length > 0) {
-      parts.push(
-        `熟語: ${insights.idioms
-          .slice(0, 2)
-          .map(id => `${id.phrase}「${id.meaning}」`)
-          .join(' / ')}`
-      );
-    }
-    if (parts.length > 0) {
-      ctx.font = `400 10px ${PDF_SANS_FONT}`;
-      extraLines = wrapPlainText(ctx, parts.join('  '), innerW);
-      if (extraLines.length > 0) extraH = 4 + extraLines.length * 14;
-    }
-  }
-
-  let noteLines: string[] = [];
-  let noteH = 0;
-  const userNote = opts.showPersonalNote ? opts.userNotes[w.id] : '';
-  if (userNote) {
-    ctx.font = `500 10px ${PDF_SANS_FONT}`;
-    noteLines = wrapPlainText(ctx, `メモ: ${userNote}`, innerW);
-    if (noteLines.length > 0) noteH = 4 + noteLines.length * 14;
-  }
-
-  const totalHeight = Math.ceil(
-    padY + headerH + 3 + meaningsH + exampleH + tipH + grammarH + extraH + noteH + padY
-  );
-  return {
-    wordId: w.id,
-    wordText,
-    phoneticText,
-    phoneticOnNewLine,
-    wordOnNewLine,
-    wordLines,
-    meanings,
-    exampleEnLines,
-    exampleJpLines,
-    tipLines,
-    grammarLines,
-    extraLines,
-    noteLines,
-    height: totalHeight,
-  };
-}
-
-function drawPreparedCard(
-  ctx: CanvasRenderingContext2D,
-  card: PreparedCard,
-  x: number,
-  y: number,
-  cardWidth: number,
-  cardHeight: number,
-  compact: boolean,
-  opts: CardRenderOptions
-) {
-  const padX = compact ? 12 : 14;
-  const padY = compact ? 10 : 12;
-  const innerX = x + padX;
-  const innerW = cardWidth - padX * 2;
-  const redMode = opts.redSheetMode;
-
-  const meaningBaseColor = redMode === 'all' ? '#e11d48' : '#111827';
-  const meaningBoldColor = redMode === 'off' ? '#030712' : '#e11d48';
-  const jpExBaseColor = redMode === 'all' ? '#e11d48' : '#4b5563';
-  const jpExBoldColor = redMode === 'off' ? '#1f2937' : '#e11d48';
-
-  // Card container
-  drawRoundedRectPath(ctx, x, y, cardWidth, cardHeight, 10);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = '#d1d5db';
-  ctx.stroke();
-
-  // Checkboxes
-  if (opts.checkboxCount > 0) {
-    const boxSize = 12;
-    const gap = 4;
-    const count = opts.checkboxCount;
-    const startX = x + cardWidth - padX - (boxSize * count + gap * (count - 1));
-    const boxY = y + padY + 2;
-    ctx.strokeStyle = '#9ca3af';
-    ctx.lineWidth = 1;
-    for (let i = 0; i < count; i++) {
-      const bx = startX + i * (boxSize + gap);
-      drawRoundedRectPath(ctx, bx, boxY, boxSize, boxSize, 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.stroke();
-    }
-  }
-
-  let curY = y + padY;
-  const wordFontSize = compact ? 15 : 17;
-  ctx.textBaseline = 'top';
-
-  const idLabel = opts.showWordId ? `No.${card.wordId}` : '';
-  ctx.font = `700 11px ${PDF_MONO_FONT}`;
-  const idW = idLabel ? ctx.measureText(idLabel).width : 0;
-  const idGap = idLabel ? 8 : 0;
-
-  if (!card.wordOnNewLine) {
-    if (idLabel) {
-      ctx.fillStyle = '#6b7280';
-      ctx.fillText(idLabel, innerX, curY + (compact ? 3 : 4));
-    }
-
-    const wordX = innerX + idW + idGap;
-    ctx.font = `800 ${wordFontSize}px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#030712';
-    for (let li = 0; li < card.wordLines.length; li++) {
-      ctx.fillText(card.wordLines[li], li === 0 ? wordX : innerX, curY);
-      if (li === card.wordLines.length - 1 && card.phoneticText && !card.phoneticOnNewLine) {
-        const lw = ctx.measureText(card.wordLines[li]).width;
-        const baseX = li === 0 ? wordX : innerX;
-        ctx.font = `400 11px ${PDF_IPA_FONT}`;
-        ctx.fillStyle = '#4b5563';
-        ctx.fillText(card.phoneticText, baseX + lw + 8, curY + (compact ? 3 : 4));
-      }
-      curY += wordFontSize + 5;
-    }
-    if (card.phoneticText && card.phoneticOnNewLine) {
-      ctx.font = `400 11px ${PDF_IPA_FONT}`;
-      ctx.fillStyle = '#4b5563';
-      ctx.fillText(card.phoneticText, innerX, curY, innerW);
-      curY += 15;
-    }
-  } else {
-    if (idLabel) {
-      ctx.fillStyle = '#6b7280';
-      ctx.fillText(idLabel, innerX, curY);
-      curY += 16;
-    }
-    ctx.font = `800 ${wordFontSize}px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#030712';
-    for (let li = 0; li < card.wordLines.length; li++) {
-      ctx.fillText(card.wordLines[li], innerX, curY);
-      if (li === card.wordLines.length - 1 && card.phoneticText && !card.phoneticOnNewLine) {
-        const lw = ctx.measureText(card.wordLines[li]).width;
-        ctx.font = `400 11px ${PDF_IPA_FONT}`;
-        ctx.fillStyle = '#4b5563';
-        ctx.fillText(card.phoneticText, innerX + lw + 8, curY + (compact ? 3 : 4));
-      }
-      curY += wordFontSize + 4;
-    }
-    if (card.phoneticText && card.phoneticOnNewLine) {
-      ctx.font = `400 11px ${PDF_IPA_FONT}`;
-      ctx.fillStyle = '#4b5563';
-      ctx.fillText(card.phoneticText, innerX, curY, innerW);
-      curY += 15;
-    }
-  }
-
-  curY += 3;
-
-  // Meanings
-  const meaningFontSize = compact ? 11 : 12;
-  const meaningLineH = compact ? 16 : 18;
-  const meaningBaseFont = `500 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-  const meaningBoldFont = `800 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-
-  for (const m of card.meanings) {
-    curY += 3;
-    if (m.prefix) {
-      ctx.font = `700 ${meaningFontSize}px ${PDF_SANS_FONT}`;
-      ctx.fillStyle = redMode === 'all' ? '#e11d48' : '#374151';
-      ctx.fillText(m.prefix, innerX, curY);
-    }
-    for (const line of m.lines) {
-      drawStyledLine(
-        ctx,
-        line,
-        innerX + m.prefixWidth,
-        curY,
-        meaningBaseFont,
-        meaningBoldFont,
-        meaningBaseColor,
-        meaningBoldColor
-      );
-      curY += meaningLineH;
-    }
-  }
-
-  // Example
-  if (card.exampleEnLines.length > 0 || card.exampleJpLines.length > 0) {
-    curY += 5;
-    ctx.beginPath();
-    ctx.moveTo(innerX, curY);
-    ctx.lineTo(innerX + innerW, curY);
-    ctx.strokeStyle = '#e5e7eb';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    curY += 6;
-
-    for (const line of card.exampleEnLines) {
-      drawStyledLine(
-        ctx,
-        line,
-        innerX,
-        curY,
-        `500 11px ${PDF_SANS_FONT}`,
-        `800 11px ${PDF_SANS_FONT}`,
-        '#1f2937',
-        '#030712'
-      );
-      curY += 16;
-    }
-    if (card.exampleJpLines.length > 0) {
-      if (card.exampleEnLines.length > 0) curY += 2;
-      for (const line of card.exampleJpLines) {
-        drawStyledLine(
-          ctx,
-          line,
-          innerX,
-          curY,
-          `400 11px ${PDF_SANS_FONT}`,
-          `700 11px ${PDF_SANS_FONT}`,
-          jpExBaseColor,
-          jpExBoldColor
-        );
-        curY += 16;
-      }
-    }
-  }
-
-  // Tip
-  if (card.tipLines.length > 0) {
-    curY += 5;
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = redMode === 'all' ? '#e11d48' : '#4b5563';
-    for (const line of card.tipLines) {
-      ctx.fillText(line, innerX, curY);
-      curY += 14;
-    }
-  }
-
-  // Grammar Note
-  if (card.grammarLines.length > 0) {
-    curY += 4;
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#4b5563';
-    for (const line of card.grammarLines) {
-      ctx.fillText(line, innerX, curY);
-      curY += 14;
-    }
-  }
-
-  // Derivatives & Idioms
-  if (card.extraLines.length > 0) {
-    curY += 4;
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#374151';
-    for (const line of card.extraLines) {
-      ctx.fillText(line, innerX, curY);
-      curY += 14;
-    }
-  }
-
-  // Personal Note
-  if (card.noteLines.length > 0) {
-    curY += 4;
-    ctx.font = `500 10px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#6d28d9';
-    for (const line of card.noteLines) {
-      ctx.fillText(line, innerX, curY);
-      curY += 14;
-    }
-  }
-}
-
-function prepareTestRow(
-  ctx: CanvasRenderingContext2D,
-  w: WordItem,
-  rowWidth: number,
-  mode: 'test_en_to_jp' | 'test_jp_to_en',
-  opts: CardRenderOptions
-): PreparedTestRow {
-  const padY = 10;
-  const promptW = Math.floor(rowWidth * 0.48) - 18;
-  const entries = parseWordEntries(w);
-  const wordText = stripWordMarkup(w.word);
-  const phoneticText = opts.showPhonetics ? getWordPhonetic(w) : '';
-
-  if (mode === 'test_en_to_jp') {
-    const posHint =
-      opts.showPosTags && entries[0]?.posTag ? `${entries[0].posTag}` : '';
-    const countHint =
-      opts.meaningLimit > 1 && entries.length > 1
-        ? `(${Math.min(entries.length, opts.meaningLimit)}つ)`
-        : '';
-    const hintLabel = [posHint, countHint].filter(Boolean).join(' ');
-    const h = phoneticText ? 46 : 36;
-    return {
-      wordId: w.id,
-      wordText,
-      phoneticText,
-      promptMeanings: [],
-      hintLabel,
-      height: h,
-    };
-  }
-
-  // test_jp_to_en
-  const meaningBaseFont = `500 11.5px ${PDF_SANS_FONT}`;
-  const meaningBoldFont = `800 11.5px ${PDF_SANS_FONT}`;
-  const promptMeanings: PreparedMeaningBlock[] = [];
-  let meaningsH = 0;
-
-  for (const entry of entries.slice(0, opts.meaningLimit)) {
-    const prefixParts: string[] = [];
-    if (entry.circledNum) prefixParts.push(entry.circledNum);
-    if (opts.showPosTags && entry.posTag) prefixParts.push(entry.posTag);
-    const prefix = prefixParts.length > 0 ? `${prefixParts.join(' ')} ` : '';
-    ctx.font = `700 11.5px ${PDF_SANS_FONT}`;
-    const prefixW = prefix ? Math.min(ctx.measureText(prefix).width, promptW * 0.38) : 0;
-
-    const lines = wrapStyledSegments(
-      ctx,
-      entry.meaningText,
-      Math.max(70, promptW - prefixW - 44),
-      meaningBaseFont,
-      meaningBoldFont
-    );
-    const safeLines: StyledLine[] =
-      lines.length > 0
-        ? lines
-        : [[{ text: stripWordMarkup(entry.meaningText), isBold: false, width: 40 }]];
-    promptMeanings.push({ prefix, prefixWidth: prefixW, lines: safeLines });
-    meaningsH += safeLines.length * 16 + 2;
-  }
-
-  const hintLabel = phoneticText || '';
-  const height = Math.max(40, padY * 2 + meaningsH);
-  return {
-    wordId: w.id,
-    wordText,
-    phoneticText,
-    promptMeanings,
-    hintLabel,
-    height,
-  };
-}
-
-function drawTestRow(
-  ctx: CanvasRenderingContext2D,
-  row: PreparedTestRow,
-  indexInList: number,
-  x: number,
-  y: number,
-  rowWidth: number,
-  mode: 'test_en_to_jp' | 'test_jp_to_en',
-  opts: CardRenderOptions
-) {
-  const splitX = x + Math.floor(rowWidth * 0.48);
-  const rightX = splitX + 12;
-  const rightEndX = x + rowWidth - 10;
-
-  drawRoundedRectPath(ctx, x, y, rowWidth, row.height, 8);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = '#d1d5db';
-  ctx.stroke();
-
-  ctx.textBaseline = 'top';
-  const qNum = opts.showWordId ? `No.${row.wordId}` : `(${indexInList + 1})`;
-  ctx.font = `700 10.5px ${PDF_MONO_FONT}`;
-  ctx.fillStyle = '#6b7280';
-  ctx.fillText(qNum, x + 10, y + 11);
-  const qNumW = ctx.measureText(qNum).width;
-
-  const promptX = x + 10 + qNumW + 8;
-
-  if (mode === 'test_en_to_jp') {
-    ctx.font = `800 14.5px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#030712';
-    ctx.fillText(row.wordText, promptX, y + 8, splitX - promptX - 8);
-    if (row.phoneticText) {
-      ctx.font = `400 10.5px ${PDF_IPA_FONT}`;
-      ctx.fillStyle = '#4b5563';
-      ctx.fillText(row.phoneticText, promptX, y + 27, splitX - promptX - 8);
-    }
-  } else {
-    let curY = y + 9;
-    const baseFont = `500 11.5px ${PDF_SANS_FONT}`;
-    const boldFont = `800 11.5px ${PDF_SANS_FONT}`;
-    for (const m of row.promptMeanings) {
-      if (m.prefix) {
-        ctx.font = `700 11.5px ${PDF_SANS_FONT}`;
-        ctx.fillStyle = '#374151';
-        ctx.fillText(m.prefix, promptX, curY);
-      }
-      for (const line of m.lines) {
-        drawStyledLine(ctx, line, promptX + m.prefixWidth, curY, baseFont, boldFont, '#111827', '#030712');
-        curY += 16;
-      }
-      curY += 2;
-    }
-  }
-
-  // Answer writing area on the right
-  if (opts.checkboxCount > 0) {
-    const boxSize = 11;
-    const gap = 3;
-    const count = opts.checkboxCount;
-    const boxesTotalW = count * boxSize + (count - 1) * gap;
-    const boxStartX = rightEndX - boxesTotalW;
-    const boxY = y + Math.floor((row.height - boxSize) / 2);
-    ctx.strokeStyle = '#9ca3af';
-    ctx.lineWidth = 1;
-    for (let i = 0; i < count; i++) {
-      drawRoundedRectPath(ctx, boxStartX + i * (boxSize + gap), boxY, boxSize, boxSize, 2);
-      ctx.stroke();
-    }
-  }
-
-  const lineEndX =
-    opts.checkboxCount > 0
-      ? rightEndX - (opts.checkboxCount * 11 + (opts.checkboxCount - 1) * 3 + 10)
-      : rightEndX;
-  const lineY = y + row.height - 11;
-
-  if (row.hintLabel) {
-    ctx.font = `400 10px ${PDF_SANS_FONT}`;
-    ctx.fillStyle = '#6b7280';
-    ctx.fillText(row.hintLabel, rightX, y + 7, lineEndX - rightX);
-  }
-
-  ctx.beginPath();
-  ctx.moveTo(rightX, lineY);
-  ctx.lineTo(lineEndX, lineY);
-  ctx.strokeStyle = '#9ca3af';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-}
-
-function prepareAnswerItem(
-  ctx: CanvasRenderingContext2D,
-  w: WordItem,
-  colWidth: number,
-  opts: CardRenderOptions
-): PreparedAnswerItem {
-  const entries = parseWordEntries(w);
-  const wordText = stripWordMarkup(w.word);
-  const rawMeaning = entries
-    .slice(0, opts.meaningLimit)
-    .map(e => `${e.circledNum ? `${e.circledNum}` : ''}${e.meaningText}`)
-    .join(' / ');
-
-  const lines = wrapStyledSegments(
-    ctx,
-    rawMeaning,
-    colWidth - 16,
-    `500 10.5px ${PDF_SANS_FONT}`,
-    `800 10.5px ${PDF_SANS_FONT}`
-  );
-  const height = 24 + Math.max(1, lines.length) * 14;
-  return { wordId: w.id, wordText, meaningLines: lines, height };
-}
+type PreviewTab = 'questions' | 'answer_sheet' | 'answers';
+
+const ALL_SINGLE_TEST_FORMATS: SingleTestFormat[] = [
+  'mc_en_to_jp',
+  'mc_jp_to_en',
+  'cloze_write',
+  'cloze_choice',
+  'test_en_to_jp',
+  'test_jp_to_en',
+  'spell_hint',
+];
+
+const TEST_MODE_CARDS: Array<{
+  id: PrintLayoutMode;
+  title: string;
+  desc: string;
+}> = [
+  { id: 'mc_en_to_jp', title: '4択クイズ (英 → 日)', desc: '単語から和訳を4択で解答' },
+  { id: 'mc_jp_to_en', title: '4択クイズ (日 → 英)', desc: '意味に合う英単語を4択' },
+  { id: 'cloze_write', title: '例文穴埋め (記述)', desc: '文脈から空欄の語を筆記' },
+  { id: 'cloze_choice', title: '例文穴埋め (4択)', desc: '例文の空欄に当てはまる語を選択' },
+  { id: 'test_en_to_jp', title: '記述テスト (英 → 日)', desc: '英単語から和訳を記述' },
+  { id: 'test_jp_to_en', title: '記述テスト (日 → 英)', desc: '意味から英単語を記述' },
+  { id: 'spell_hint', title: 'スペルヒント記述', desc: '頭文字＋文字数ヒント付き' },
+  { id: 'mixed_comprehensive', title: '総合小テスト (複合)', desc: '複数形式を大問別に組み合わせ' },
+];
 
 const PdfStyledText: React.FC<{ text: string; redMode: RedSheetInkMode; isExampleJp?: boolean }> = ({
   text,
@@ -973,6 +131,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
   customLists,
   initialScopeLabel = '現在の表示範囲',
 }) => {
+  // Scope, Filter & Sort
   const [scopeMode, setScopeMode] = useState<PrintScopeMode>('filtered');
   const [selectedPartId, setSelectedPartId] = useState<string>('part1');
   const [selectedListId, setSelectedListId] = useState<string>(customLists[0]?.id || '');
@@ -982,14 +141,23 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
   const [statusFilter, setStatusFilter] = useState<PrintStatusFilter>('all');
   const [sortMode, setSortMode] = useState<PrintSortMode>('id_asc');
   const [shuffleSeed, setShuffleSeed] = useState<number>(1);
+  const [testSeed, setTestSeed] = useState<number>(1);
   const [wordLimit, setWordLimit] = useState<number>(0); // 0 = all
   const [customTitle, setCustomTitle] = useState<string>('');
 
+  // Layout & Test Format
   const [layoutMode, setLayoutMode] = useState<PrintLayoutMode>('detailed_1col');
+  const [mixedFormats, setMixedFormats] = useState<SingleTestFormat[]>([
+    'mc_en_to_jp',
+    'cloze_write',
+    'test_jp_to_en',
+    'spell_hint',
+  ]);
+
+  // Study / Shared Options
   const [checkboxCount, setCheckboxCount] = useState<CheckboxCountMode>(3);
   const [redSheetMode, setRedSheetMode] = useState<RedSheetInkMode>('bold_only');
   const [meaningLimit, setMeaningLimit] = useState<MeaningLimitMode>(99);
-
   const [showWordId, setShowWordId] = useState<boolean>(true);
   const [showPhonetics, setShowPhonetics] = useState<boolean>(true);
   const [showPosTags, setShowPosTags] = useState<boolean>(true);
@@ -1000,14 +168,47 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
   const [showDerivativesIdioms, setShowDerivativesIdioms] = useState<boolean>(false);
   const [showPersonalNote, setShowPersonalNote] = useState<boolean>(true);
   const [showScoreHeader, setShowScoreHeader] = useState<boolean>(false);
-  const [includeAnswerKey, setIncludeAnswerKey] = useState<boolean>(true);
 
+  // Test-Specific Features
+  const [outputBundleMode, setOutputBundleMode] = useState<OutputBundleMode>('questions_and_answers');
+  const [timeLimitMinutes, setTimeLimitMinutes] = useState<number>(10);
+  const [passingScorePercent, setPassingScorePercent] = useState<number>(80);
+  const [clozeShowJp, setClozeShowJp] = useState<boolean>(true);
+  const [clozeShowInitialHint, setClozeShowInitialHint] = useState<boolean>(true);
+  const [clozeShowWordBank, setClozeShowWordBank] = useState<boolean>(false);
+  const [clozeSkipWithoutExample, setClozeSkipWithoutExample] = useState<boolean>(true);
+  const [answerIncludeExamples, setAnswerIncludeExamples] = useState<boolean>(true);
+  const [answerIncludeNotes, setAnswerIncludeNotes] = useState<boolean>(false);
+
+  // Preview Tab & Export Progress
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('questions');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
   const [pdfProgress, setPdfProgress] = useState<{ current: number; total: number } | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const cancelRequestedRef = useRef<boolean>(false);
 
   const userNotes = useMemo(() => (isOpen ? getUserWordNotes() : {}), [isOpen]);
+  const missCounts = useMemo(() => (isOpen ? getWordMissCounts() : {}), [isOpen]);
+
+  const isTestMode = isTestLayoutMode(layoutMode);
+  const hasClozeActive = useMemo(() => {
+    if (layoutMode === 'cloze_write' || layoutMode === 'cloze_choice') return true;
+    if (layoutMode === 'mixed_comprehensive') {
+      return mixedFormats.includes('cloze_write') || mixedFormats.includes('cloze_choice');
+    }
+    return false;
+  }, [layoutMode, mixedFormats]);
+
+  const isPureClozeMode = layoutMode === 'cloze_write' || layoutMode === 'cloze_choice';
+
+  // Ensure previewTab stays valid when outputBundleMode changes
+  useEffect(() => {
+    if (previewTab === 'answer_sheet' && outputBundleMode !== 'full_with_answer_sheet') {
+      setPreviewTab('questions');
+    } else if (previewTab === 'answers' && outputBundleMode === 'questions_only') {
+      setPreviewTab('questions');
+    }
+  }, [outputBundleMode, previewTab]);
 
   const parsedRange = useMemo(() => {
     const maxId = Math.max(allWords.length, 1);
@@ -1016,7 +217,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
     return { start: s, end: e };
   }, [rangeStartInput, rangeEndInput, allWords.length]);
 
-  const targetWords = useMemo(() => {
+  const { scopedBeforeClozeFilter, wordsWithExampleCount, targetWords } = useMemo(() => {
     let base: WordItem[] = [];
     if (scopeMode === 'filtered') base = [...filteredWords];
     else if (scopeMode === 'part') {
@@ -1054,6 +255,11 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
       base.sort((a, b) => b.id - a.id);
     } else if (sortMode === 'alpha_asc') {
       base.sort((a, b) => stripWordMarkup(a.word).localeCompare(stripWordMarkup(b.word)));
+    } else if (sortMode === 'miss_desc') {
+      base.sort((a, b) => {
+        const diff = (missCounts[b.id] || 0) - (missCounts[a.id] || 0);
+        return diff !== 0 ? diff : a.id - b.id;
+      });
     } else if (sortMode === 'random') {
       let seed = shuffleSeed * 9301 + 49297;
       for (let i = base.length - 1; i > 0; i--) {
@@ -1065,10 +271,20 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
       base.sort((a, b) => a.id - b.id);
     }
 
-    if (wordLimit > 0 && base.length > wordLimit) {
-      return base.slice(0, wordLimit);
-    }
-    return base;
+    const withEx = base.filter(w => extractClozeData(w).hasExample);
+    const filteredForCloze =
+      hasClozeActive && clozeSkipWithoutExample ? withEx : base;
+
+    const finalWords =
+      wordLimit > 0 && filteredForCloze.length > wordLimit
+        ? filteredForCloze.slice(0, wordLimit)
+        : filteredForCloze;
+
+    return {
+      scopedBeforeClozeFilter: base.length,
+      wordsWithExampleCount: withEx.length,
+      targetWords: finalWords,
+    };
   }, [
     scopeMode,
     filteredWords,
@@ -1079,7 +295,10 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
     selectedListId,
     statusFilter,
     sortMode,
+    missCounts,
     shuffleSeed,
+    hasClozeActive,
+    clozeSkipWithoutExample,
     wordLimit,
   ]);
 
@@ -1098,6 +317,76 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
 
   const effectiveTitle = customTitle.trim() || autoScopeTitle;
 
+  const pdfSettings: PdfRenderSettings = useMemo(
+    () => ({
+      effectiveTitle,
+      layoutMode,
+      showWordId,
+      showPhonetics,
+      showPosTags,
+      meaningLimit,
+      showExampleEn,
+      showExampleJp,
+      showMemoryTip,
+      showGrammarNote,
+      showDerivativesIdioms,
+      showPersonalNote,
+      checkboxCount,
+      redSheetMode,
+      showScoreHeader,
+      timeLimitMinutes,
+      passingScorePercent,
+      outputBundleMode,
+      clozeShowJp,
+      clozeShowInitialHint,
+      clozeShowWordBank,
+      answerIncludeExamples,
+      answerIncludeNotes,
+      mixedFormats,
+      seed: shuffleSeed * 97 + testSeed * 13,
+      userNotes,
+    }),
+    [
+      effectiveTitle,
+      layoutMode,
+      showWordId,
+      showPhonetics,
+      showPosTags,
+      meaningLimit,
+      showExampleEn,
+      showExampleJp,
+      showMemoryTip,
+      showGrammarNote,
+      showDerivativesIdioms,
+      showPersonalNote,
+      checkboxCount,
+      redSheetMode,
+      showScoreHeader,
+      timeLimitMinutes,
+      passingScorePercent,
+      outputBundleMode,
+      clozeShowJp,
+      clozeShowInitialHint,
+      clozeShowWordBank,
+      answerIncludeExamples,
+      answerIncludeNotes,
+      mixedFormats,
+      shuffleSeed,
+      testSeed,
+      userNotes,
+    ]
+  );
+
+  const previewSections = useMemo(() => {
+    if (!isOpen || !isTestMode || targetWords.length === 0) return [];
+    return buildPdfTestSections(targetWords, allWords, pdfSettings);
+  }, [isOpen, isTestMode, targetWords, allWords, pdfSettings]);
+
+  const previewQuestionsFlat = useMemo(
+    () => previewSections.flatMap(sec => sec.questions),
+    [previewSections]
+  );
+
   const handleSelectLayout = (nextLayout: PrintLayoutMode) => {
     setLayoutMode(nextLayout);
     if (nextLayout === 'detailed_1col') {
@@ -1115,45 +404,57 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
       setShowScoreHeader(false);
       setMeaningLimit(2);
     } else {
-      setShowExampleEn(false);
-      setShowExampleJp(false);
-      setShowMemoryTip(false);
-      setShowGrammarNote(false);
-      setShowDerivativesIdioms(false);
-      setShowPersonalNote(false);
       setShowScoreHeader(true);
-      setIncludeAnswerKey(true);
+      setCheckboxCount(1);
       setMeaningLimit(2);
+      if (nextLayout === 'cloze_choice') {
+        setClozeShowWordBank(false);
+      }
+      if (!isTestLayoutMode(layoutMode)) {
+        setPreviewTab('questions');
+      }
     }
+  };
+
+  const toggleMixedFormat = (fmt: SingleTestFormat) => {
+    setMixedFormats(prev => {
+      if (prev.includes(fmt)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter(item => item !== fmt);
+      }
+      return ALL_SINGLE_TEST_FORMATS.filter(item => item === fmt || prev.includes(item));
+    });
   };
 
   if (!isOpen) return null;
 
-  const isTestMode = layoutMode === 'test_en_to_jp' || layoutMode === 'test_jp_to_en';
   const estimatedPages = (() => {
     if (targetWords.length === 0) return 0;
     if (layoutMode === 'detailed_1col') return Math.max(1, Math.ceil(targetWords.length / 6));
     if (layoutMode === 'compact_2col') return Math.max(1, Math.ceil(targetWords.length / 14));
-    const testPages = Math.max(1, Math.ceil(targetWords.length / 18));
-    const ansPages = includeAnswerKey ? Math.max(1, Math.ceil(targetWords.length / 40)) : 0;
-    return testPages + ansPages;
-  })();
 
-  const renderOptions: CardRenderOptions = {
-    showWordId,
-    showPhonetics,
-    showPosTags,
-    meaningLimit,
-    showExampleEn,
-    showExampleJp,
-    showMemoryTip,
-    showGrammarNote,
-    showDerivativesIdioms,
-    showPersonalNote,
-    checkboxCount,
-    redSheetMode,
-    userNotes,
-  };
+    const qPerPage =
+      layoutMode === 'mc_en_to_jp' ||
+      layoutMode === 'mc_jp_to_en' ||
+      layoutMode === 'cloze_choice'
+        ? 8
+        : layoutMode === 'cloze_write'
+        ? 9
+        : layoutMode === 'mixed_comprehensive'
+        ? 10
+        : 18;
+    const qPages = Math.max(1, Math.ceil(targetWords.length / qPerPage));
+    const sheetPages =
+      outputBundleMode === 'full_with_answer_sheet'
+        ? Math.max(1, Math.ceil(targetWords.length / 40))
+        : 0;
+    const ansPerPage = answerIncludeExamples || answerIncludeNotes ? 11 : 32;
+    const ansPages =
+      outputBundleMode !== 'questions_only'
+        ? Math.max(1, Math.ceil(targetWords.length / ansPerPage))
+        : 0;
+    return qPages + sheetPages + ansPages;
+  })();
 
   const handleDownloadPdf = async () => {
     if (targetWords.length === 0 || isGeneratingPdf) return;
@@ -1163,352 +464,13 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
     cancelRequestedRef.current = false;
 
     try {
-      if (document.fonts && document.fonts.ready) {
-        await Promise.race([
-          document.fonts.ready,
-          new Promise(resolve => setTimeout(resolve, 350)),
-        ]);
-      }
-
-      const PAGE_W = 794;
-      const PAGE_H = 1123;
-      const PAD = 36;
-      const CONTENT_W = PAGE_W - PAD * 2;
-      const scale = targetWords.length > 800 ? 1.5 : 2;
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(PAGE_W * scale);
-      canvas.height = Math.round(PAGE_H * scale);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas 2D context unavailable');
-      ctx.setTransform(scale, 0, 0, scale, 0, 0);
-
-      const firstPageExtraMetaH = showScoreHeader ? 26 : 0;
-      const firstPageMaxBodyH = 955 - firstPageExtraMetaH;
-      const nextPageMaxBodyH = 975;
-
-      const dateLabel = new Date().toLocaleDateString('ja-JP');
-      const pdf = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4',
-        compress: true,
+      await generateVocabularyPdf({
+        targetWords,
+        allWords,
+        settings: pdfSettings,
+        onProgress: (current, total) => setPdfProgress({ current, total }),
+        shouldCancel: () => cancelRequestedRef.current,
       });
-
-      const drawPageChrome = (pageIdx: number, totalPages: number, subtitleOverride?: string) => {
-        ctx.setTransform(scale, 0, 0, scale, 0, 0);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, PAGE_W, PAGE_H);
-        ctx.textBaseline = 'top';
-
-        let bodyStartY = PAD;
-        if (pageIdx === 0) {
-          ctx.font = `700 10px ${PDF_MONO_FONT}`;
-          ctx.fillStyle = '#6b7280';
-          ctx.fillText(
-            isTestMode ? 'LEAPEST VOCABULARY TEST SHEET' : 'LEAPEST VOCABULARY WORKSHEET',
-            PAD,
-            PAD
-          );
-
-          ctx.font = `800 20px ${PDF_SANS_FONT}`;
-          ctx.fillStyle = '#030712';
-          ctx.fillText(effectiveTitle, PAD, PAD + 14, CONTENT_W - 150);
-
-          const metaText = `全 ${targetWords.length} 語 / ${dateLabel}`;
-          ctx.font = `400 11px ${PDF_MONO_FONT}`;
-          ctx.fillStyle = '#4b5563';
-          const metaW = ctx.measureText(metaText).width;
-          ctx.fillText(metaText, PAD + CONTENT_W - metaW, PAD + 22);
-
-          let lineY = PAD + 48;
-          if (showScoreHeader) {
-            ctx.font = `600 11px ${PDF_SANS_FONT}`;
-            ctx.fillStyle = '#374151';
-            ctx.fillText(
-              `氏名: ＿＿＿＿＿＿＿＿＿＿    日付: ＿＿ / ＿＿    得点: ＿＿＿ / ${targetWords.length}`,
-              PAD,
-              PAD + 48
-            );
-            lineY = PAD + 72;
-          }
-
-          ctx.beginPath();
-          ctx.moveTo(PAD, lineY);
-          ctx.lineTo(PAD + CONTENT_W, lineY);
-          ctx.strokeStyle = '#1f2937';
-          ctx.lineWidth = 2;
-          ctx.stroke();
-
-          bodyStartY = lineY + 14;
-        } else {
-          ctx.font = `700 11px ${PDF_SANS_FONT}`;
-          ctx.fillStyle = '#111827';
-          ctx.fillText(
-            subtitleOverride ? subtitleOverride : `LEAPEST · ${effectiveTitle}`,
-            PAD,
-            PAD,
-            CONTENT_W - 110
-          );
-
-          ctx.font = `400 11px ${PDF_MONO_FONT}`;
-          ctx.fillStyle = '#4b5563';
-          const dateW = ctx.measureText(dateLabel).width;
-          ctx.fillText(dateLabel, PAD + CONTENT_W - dateW, PAD);
-
-          const lineY = PAD + 21;
-          ctx.beginPath();
-          ctx.moveTo(PAD, lineY);
-          ctx.lineTo(PAD + CONTENT_W, lineY);
-          ctx.strokeStyle = '#d1d5db';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-
-          bodyStartY = lineY + 12;
-        }
-
-        const footerLineY = PAGE_H - PAD - 20;
-        ctx.beginPath();
-        ctx.moveTo(PAD, footerLineY);
-        ctx.lineTo(PAD + CONTENT_W, footerLineY);
-        ctx.strokeStyle = '#e5e7eb';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.font = `400 10px ${PDF_MONO_FONT}`;
-        ctx.fillStyle = '#6b7280';
-        ctx.fillText('Leapest Vocabulary Sheet', PAD, footerLineY + 8);
-        const pageLabel = `Page ${pageIdx + 1} / ${totalPages}`;
-        const pageLabelW = ctx.measureText(pageLabel).width;
-        ctx.fillText(pageLabel, PAD + CONTENT_W - pageLabelW, footerLineY + 8);
-
-        return bodyStartY;
-      };
-
-      if (!isTestMode) {
-        const isCompact = layoutMode === 'compact_2col';
-        const colGap = 10;
-        const cardWidth = isCompact ? (CONTENT_W - colGap) / 2 : CONTENT_W;
-        const rowGap = isCompact ? 8 : 10;
-
-        interface RowItem {
-          left: PreparedCard;
-          right?: PreparedCard;
-          height: number;
-        }
-        const rows: RowItem[] = [];
-        if (!isCompact) {
-          for (const w of targetWords) {
-            const card = prepareWordCard(ctx, w, cardWidth, false, renderOptions);
-            rows.push({ left: card, height: card.height });
-          }
-        } else {
-          for (let i = 0; i < targetWords.length; i += 2) {
-            const left = prepareWordCard(ctx, targetWords[i], cardWidth, true, renderOptions);
-            const right = targetWords[i + 1]
-              ? prepareWordCard(ctx, targetWords[i + 1], cardWidth, true, renderOptions)
-              : undefined;
-            rows.push({
-              left,
-              right,
-              height: Math.max(left.height, right ? right.height : 0),
-            });
-          }
-        }
-
-        const pages: RowItem[][] = [];
-        let curPage: RowItem[] = [];
-        let curH = 0;
-        for (const row of rows) {
-          const limit = pages.length === 0 ? firstPageMaxBodyH : nextPageMaxBodyH;
-          const addH = curPage.length === 0 ? row.height : row.height + rowGap;
-          if (curPage.length > 0 && curH + addH > limit) {
-            pages.push(curPage);
-            curPage = [row];
-            curH = row.height;
-          } else {
-            curPage.push(row);
-            curH += addH;
-          }
-        }
-        if (curPage.length > 0) pages.push(curPage);
-
-        const totalPages = pages.length;
-        setPdfProgress({ current: 1, total: totalPages });
-
-        for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
-          if (cancelRequestedRef.current) break;
-          let curY = drawPageChrome(pageIdx, totalPages);
-          for (const row of pages[pageIdx]) {
-            drawPreparedCard(ctx, row.left, PAD, curY, cardWidth, row.height, isCompact, renderOptions);
-            if (row.right) {
-              drawPreparedCard(
-                ctx,
-                row.right,
-                PAD + cardWidth + colGap,
-                curY,
-                cardWidth,
-                row.height,
-                isCompact,
-                renderOptions
-              );
-            }
-            curY += row.height + rowGap;
-          }
-          const imgData = canvas.toDataURL('image/jpeg', 0.88);
-          if (pageIdx > 0) pdf.addPage();
-          pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-
-          if (pageIdx % 6 === 5 || pageIdx === totalPages - 1) {
-            setPdfProgress({ current: pageIdx + 1, total: totalPages });
-            await new Promise(resolve => setTimeout(resolve, 0));
-          }
-        }
-      } else {
-        // Test Sheet Mode + optional Answer Key pages
-        const testMode = layoutMode as 'test_en_to_jp' | 'test_jp_to_en';
-        const rowGap = 6;
-        const preparedRows = targetWords.map(w =>
-          prepareTestRow(ctx, w, CONTENT_W, testMode, renderOptions)
-        );
-
-        const testPages: Array<{ row: PreparedTestRow; idx: number }[]> = [];
-        let curTestPage: Array<{ row: PreparedTestRow; idx: number }> = [];
-        let curH = 0;
-
-        for (let idx = 0; idx < preparedRows.length; idx++) {
-          const r = preparedRows[idx];
-          const limit = testPages.length === 0 ? firstPageMaxBodyH : nextPageMaxBodyH;
-          const addH = curTestPage.length === 0 ? r.height : r.height + rowGap;
-          if (curTestPage.length > 0 && curH + addH > limit) {
-            testPages.push(curTestPage);
-            curTestPage = [{ row: r, idx }];
-            curH = r.height;
-          } else {
-            curTestPage.push({ row: r, idx });
-            curH += addH;
-          }
-        }
-        if (curTestPage.length > 0) testPages.push(curTestPage);
-
-        // Optional Answer Key pages (2-column compact)
-        interface AnswerPair {
-          left: PreparedAnswerItem;
-          right?: PreparedAnswerItem;
-          height: number;
-        }
-        const answerPages: AnswerPair[][] = [];
-        if (includeAnswerKey) {
-          const ansColW = (CONTENT_W - 10) / 2;
-          const ansItems = targetWords.map(w =>
-            prepareAnswerItem(ctx, w, ansColW, renderOptions)
-          );
-          const ansRows: AnswerPair[] = [];
-          for (let i = 0; i < ansItems.length; i += 2) {
-            const l = ansItems[i];
-            const r = ansItems[i + 1];
-            ansRows.push({ left: l, right: r, height: Math.max(l.height, r ? r.height : 0) });
-          }
-          let curAnsPage: AnswerPair[] = [];
-          let curAnsH = 0;
-          for (const pair of ansRows) {
-            const addH = curAnsPage.length === 0 ? pair.height : pair.height + 6;
-            if (curAnsPage.length > 0 && curAnsH + addH > nextPageMaxBodyH) {
-              answerPages.push(curAnsPage);
-              curAnsPage = [pair];
-              curAnsH = pair.height;
-            } else {
-              curAnsPage.push(pair);
-              curAnsH += addH;
-            }
-          }
-          if (curAnsPage.length > 0) answerPages.push(curAnsPage);
-        }
-
-        const totalPages = testPages.length + answerPages.length;
-        setPdfProgress({ current: 1, total: totalPages });
-
-        for (let p = 0; p < testPages.length; p++) {
-          if (cancelRequestedRef.current) break;
-          let curY = drawPageChrome(p, totalPages);
-          for (const item of testPages[p]) {
-            drawTestRow(ctx, item.row, item.idx, PAD, curY, CONTENT_W, testMode, renderOptions);
-            curY += item.row.height + rowGap;
-          }
-          const imgData = canvas.toDataURL('image/jpeg', 0.88);
-          if (p > 0) pdf.addPage();
-          pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-
-          if (p % 6 === 5 || p === testPages.length - 1) {
-            setPdfProgress({ current: p + 1, total: totalPages });
-            await new Promise(resolve => setTimeout(resolve, 0));
-          }
-        }
-
-        const ansColW = (CONTENT_W - 10) / 2;
-        const ansBaseFont = `500 10.5px ${PDF_SANS_FONT}`;
-        const ansBoldFont = `800 10.5px ${PDF_SANS_FONT}`;
-        const ansBaseColor = redSheetMode === 'all' ? '#e11d48' : '#111827';
-        const ansBoldColor = redSheetMode === 'off' ? '#030712' : '#e11d48';
-
-        for (let ap = 0; ap < answerPages.length; ap++) {
-          if (cancelRequestedRef.current) break;
-          const globalPageIdx = testPages.length + ap;
-          let curY = drawPageChrome(globalPageIdx, totalPages, `解答一覧 · ${effectiveTitle}`);
-
-          for (const pair of answerPages[ap]) {
-            const drawAnsBox = (item: PreparedAnswerItem, bx: number) => {
-              drawRoundedRectPath(ctx, bx, curY, ansColW, pair.height, 6);
-              ctx.fillStyle = '#ffffff';
-              ctx.fill();
-              ctx.strokeStyle = '#e5e7eb';
-              ctx.lineWidth = 1;
-              ctx.stroke();
-
-              ctx.font = `700 10px ${PDF_MONO_FONT}`;
-              ctx.fillStyle = '#6b7280';
-              const idStr = `No.${item.wordId}`;
-              ctx.fillText(idStr, bx + 8, curY + 7);
-              const idW = ctx.measureText(idStr).width;
-
-              ctx.font = `800 11.5px ${PDF_SANS_FONT}`;
-              ctx.fillStyle = '#030712';
-              ctx.fillText(item.wordText, bx + 8 + idW + 6, curY + 5, ansColW - idW - 22);
-
-              let ly = curY + 21;
-              for (const line of item.meaningLines) {
-                drawStyledLine(
-                  ctx,
-                  line,
-                  bx + 8,
-                  ly,
-                  ansBaseFont,
-                  ansBoldFont,
-                  ansBaseColor,
-                  ansBoldColor
-                );
-                ly += 14;
-              }
-            };
-
-            drawAnsBox(pair.left, PAD);
-            if (pair.right) {
-              drawAnsBox(pair.right, PAD + ansColW + 10);
-            }
-            curY += pair.height + 6;
-          }
-
-          const imgData = canvas.toDataURL('image/jpeg', 0.88);
-          pdf.addPage();
-          pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-          setPdfProgress({ current: globalPageIdx + 1, total: totalPages });
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
-      }
-
-      if (!cancelRequestedRef.current) {
-        const stamp = new Date().toISOString().slice(0, 10);
-        pdf.save(`leapest_wordbook_${stamp}.pdf`);
-      }
     } catch (err) {
       console.error('PDF generation failed:', err);
       setPdfError('PDFの生成中にエラーが発生しました。単語数を絞って再度お試しください。');
@@ -1525,70 +487,40 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
     onClose();
   };
 
-  const contentToggles: Array<{
-    label: string;
-    checked: boolean;
-    toggle: () => void;
-    testHidden?: boolean;
-  }> = [
+  const renderPreviewAnswerText = (q: GeneratedPdfQuestion) => {
+    if (q.format === 'mc_en_to_jp' || q.format === 'mc_jp_to_en' || q.format === 'cloze_choice') {
+      const chosen = q.choices.find(c => c.isCorrect);
+      return chosen ? chosen.text : q.baseWordText;
+    }
+    if (q.format === 'cloze_write') {
+      return q.clozeAnswerForm.toLowerCase() !== q.baseWordText.toLowerCase()
+        ? `${q.clozeAnswerForm} (原形: ${q.baseWordText})`
+        : q.clozeAnswerForm;
+    }
+    return q.baseWordText;
+  };
+
+  const commonToggles: Array<{ label: string; checked: boolean; toggle: () => void; studyOnly?: boolean }> = [
     { label: '単語番号 (No.)', checked: showWordId, toggle: () => setShowWordId(v => !v) },
     { label: '発音記号 (IPA)', checked: showPhonetics, toggle: () => setShowPhonetics(v => !v) },
     { label: '品詞タグ', checked: showPosTags, toggle: () => setShowPosTags(v => !v) },
-    {
-      label: '例文（英語）',
-      checked: showExampleEn,
-      toggle: () => setShowExampleEn(v => !v),
-      testHidden: isTestMode,
-    },
-    {
-      label: '例文（和訳）',
-      checked: showExampleJp,
-      toggle: () => setShowExampleJp(v => !v),
-      testHidden: isTestMode,
-    },
-    {
-      label: '覚え方ポイント',
-      checked: showMemoryTip,
-      toggle: () => setShowMemoryTip(v => !v),
-      testHidden: isTestMode,
-    },
-    {
-      label: '語法・備考',
-      checked: showGrammarNote,
-      toggle: () => setShowGrammarNote(v => !v),
-      testHidden: isTestMode,
-    },
+    { label: '氏名・得点欄ヘッダー', checked: showScoreHeader, toggle: () => setShowScoreHeader(v => !v) },
+    { label: '例文（英語）', checked: showExampleEn, toggle: () => setShowExampleEn(v => !v), studyOnly: true },
+    { label: '例文（和訳）', checked: showExampleJp, toggle: () => setShowExampleJp(v => !v), studyOnly: true },
+    { label: '覚え方ポイント', checked: showMemoryTip, toggle: () => setShowMemoryTip(v => !v), studyOnly: true },
+    { label: '語法・備考', checked: showGrammarNote, toggle: () => setShowGrammarNote(v => !v), studyOnly: true },
     {
       label: '派生語・頻出熟語',
       checked: showDerivativesIdioms,
       toggle: () => setShowDerivativesIdioms(v => !v),
-      testHidden: isTestMode,
+      studyOnly: true,
     },
-    {
-      label: '自分用マイメモ',
-      checked: showPersonalNote,
-      toggle: () => setShowPersonalNote(v => !v),
-      testHidden: isTestMode,
-    },
-    {
-      label: '氏名・得点欄ヘッダー',
-      checked: showScoreHeader,
-      toggle: () => setShowScoreHeader(v => !v),
-    },
-    ...(isTestMode
-      ? [
-          {
-            label: '末尾に解答一覧ページ',
-            checked: includeAnswerKey,
-            toggle: () => setIncludeAnswerKey(v => !v),
-          },
-        ]
-      : []),
+    { label: '自分用マイメモ', checked: showPersonalNote, toggle: () => setShowPersonalNote(v => !v), studyOnly: true },
   ];
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-black/55 backdrop-blur-sm animate-backdrop-fade"
+      className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/55 backdrop-blur-sm animate-backdrop-fade"
       onClick={handleClose}
     >
       <div
@@ -1596,17 +528,17 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-purple-100 dark:border-purple-900/50 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-purple-100 dark:border-purple-900/50 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="p-2 rounded-xl bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300">
               <Download className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold truncate">
-                PDF カスタマイズ出力
+                PDF カスタマイズ・小テスト出力
               </h2>
               <p className="text-[11px] text-[#5D4B7A] dark:text-purple-300/75 truncate">
-                学習シート・小テスト・赤シート(太字対応)・収録項目を自由に選択して高速出力
+                学習シート・4択・例文穴埋め・総合テスト・独立解答用紙・赤シート解答を高品質A4出力
               </p>
             </div>
           </div>
@@ -1650,7 +582,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
                   type="button"
                   disabled={isGeneratingPdf || (opt.id === 'custom_list' && customLists.length === 0)}
                   onClick={() => setScopeMode(opt.id)}
-                  className={`px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 ${
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-40 whitespace-nowrap truncate ${
                     scopeMode === opt.id
                       ? 'bg-purple-600 border-purple-600 text-white shadow-sm'
                       : 'bg-purple-50/70 dark:bg-[#251B3D] border-purple-200 dark:border-purple-800/60 text-[#3D2B5A] dark:text-purple-200'
@@ -1762,6 +694,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
                     <option value="id_asc">番号順 (昇順)</option>
                     <option value="id_desc">番号順 (降順)</option>
                     <option value="alpha_asc">A → Z 順</option>
+                    <option value="miss_desc">誤答が多い順 (苦手優先)</option>
                     <option value="random">ランダム (シャッフル)</option>
                   </select>
                   {sortMode === 'random' && (
@@ -1769,7 +702,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
                       type="button"
                       disabled={isGeneratingPdf}
                       onClick={() => setShuffleSeed(s => s + 1)}
-                      className="p-2 rounded-xl border border-purple-300 dark:border-purple-700 bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-200 cursor-pointer"
+                      className="p-2 rounded-xl border border-purple-300 dark:border-purple-700 bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-200 cursor-pointer shrink-0"
                       title="もう一度シャッフル"
                     >
                       <Shuffle className="w-3.5 h-3.5" />
@@ -1789,6 +722,7 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-purple-50/70 dark:bg-[#251B3D] border border-purple-200 dark:border-purple-800 text-xs font-bold outline-none"
                 >
                   <option value={0}>上限なし (すべて)</option>
+                  <option value={10}>先頭 10 語</option>
                   <option value={15}>先頭 15 語</option>
                   <option value={20}>先頭 20 語</option>
                   <option value={30}>先頭 30 語</option>
@@ -1813,38 +747,28 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
             </div>
           </div>
 
-          {/* 2. Layout Mode (Study Sheets vs Test Sheets) */}
-          <div className="space-y-2">
+          {/* 2. Layout Mode (Study Sheets vs 8 Test Formats) */}
+          <div className="space-y-2.5">
             <div className="text-xs font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5" />
-              <span>2. 紙面タイプ・機能を選択</span>
+              <span>2. 紙面タイプ・テスト形式を選択</span>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+
+            {/* Study Sheets */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {(
                 [
                   {
                     id: 'detailed_1col',
-                    title: '1列・詳細学習',
-                    desc: '例文・覚え方・メモも収録',
+                    title: '学習シート · 1列・詳細',
+                    desc: '意味・例文・覚え方・メモまで全部入り',
                     Icon: FileText,
                   },
                   {
                     id: 'compact_2col',
-                    title: '2列・コンパクト',
-                    desc: '省スペースで大量周回',
+                    title: '学習シート · 2列・コンパクト',
+                    desc: '省スペースで高速周回・一覧暗記向け',
                     Icon: Columns2,
-                  },
-                  {
-                    id: 'test_en_to_jp',
-                    title: '小テスト (英 → 日)',
-                    desc: '英単語から和訳を筆記',
-                    Icon: ClipboardCheck,
-                  },
-                  {
-                    id: 'test_jp_to_en',
-                    title: '小テスト (日 → 英)',
-                    desc: '意味から英単語を筆記',
-                    Icon: ClipboardCheck,
                   },
                 ] as const
               ).map(m => (
@@ -1869,243 +793,907 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
                 </button>
               ))}
             </div>
+
+            {/* 8 Mini-Test Formats */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-[#5D4B7A] dark:text-purple-300/80 flex items-center gap-1.5">
+                <ClipboardCheck className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                <span>小テスト形式（8種類）</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {TEST_MODE_CARDS.map(m => {
+                  const active = layoutMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={isGeneratingPdf}
+                      onClick={() => handleSelectLayout(m.id)}
+                      className={`p-2.5 rounded-2xl border text-left transition cursor-pointer ${
+                        active
+                          ? 'bg-purple-600 border-purple-600 text-white shadow-sm'
+                          : 'bg-purple-50/40 dark:bg-[#23193A] border-purple-200 dark:border-purple-800/60 hover:border-purple-400 text-[#241738] dark:text-purple-100'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold truncate">{m.title}</div>
+                      <p
+                        className={`text-[10px] mt-0.5 leading-snug line-clamp-2 ${
+                          active ? 'text-purple-100' : 'text-[#5D4B7A] dark:text-purple-300/75'
+                        }`}
+                      >
+                        {m.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mixed Comprehensive Sub-Selector */}
+            {layoutMode === 'mixed_comprehensive' && (
+              <div className="p-3 rounded-2xl border border-purple-300 dark:border-purple-700/70 bg-purple-50/60 dark:bg-[#251B3D] space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="text-xs font-bold flex items-center gap-1.5 text-purple-800 dark:text-purple-200">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>総合テストに含める形式（大問順に均等配分）</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-[#5D4B7A] dark:text-purple-300">
+                    {mixedFormats.length}形式を選択中
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ALL_SINGLE_TEST_FORMATS.map(fmt => {
+                    const selected = mixedFormats.includes(fmt);
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        disabled={isGeneratingPdf}
+                        onClick={() => toggleMixedFormat(fmt)}
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                          selected
+                            ? 'bg-purple-600 border-purple-600 text-white'
+                            : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                        }`}
+                      >
+                        <span>{selected ? '✓' : '＋'}</span>
+                        <span>{TEST_FORMAT_META[fmt].shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 3. Red Sheet & Content Customization */}
+          {/* 3. Test Features / Hints / Study Content Customization */}
           <div className="space-y-3">
             <div className="text-xs font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>3. 赤シート・収録内容を自由にカスタマイズ</span>
+              <span>
+                {isTestMode
+                  ? '3. 小テスト機能・穴埋めヒント・解答ページ設定'
+                  : '3. 赤シート・収録内容を自由にカスタマイズ'}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* Red Sheet Ink Mode */}
-              <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <EyeOff className="w-3.5 h-3.5 text-rose-500" />
-                  <span>赤シート対応カラー</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      { id: 'off', label: 'OFF' },
-                      { id: 'bold_only', label: '太字のみ赤' },
-                      { id: 'all', label: '意味全体赤' },
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isGeneratingPdf}
-                      onClick={() => setRedSheetMode(opt.id)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                        redSheetMode === opt.id
-                          ? opt.id === 'off'
-                            ? 'bg-purple-600 text-white'
-                            : 'bg-rose-600 text-white'
-                          : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
-                  {redSheetMode === 'bold_only'
-                    ? '単語帳で太字マーカーになっている最重要箇所だけを朱色で印字します。'
-                    : redSheetMode === 'all'
-                    ? '日本語の意味・例文和訳・覚え方の全体を朱色で印字します。'
-                    : '通常の黒字・グレーで視認性重視で印字します。'}
-                </p>
-              </div>
+            {isTestMode ? (
+              <div className="space-y-3">
+                {/* Main Test Configuration Grid */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {/* Output Bundle */}
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <FileCheck2 className="w-3.5 h-3.5 text-purple-500" />
+                      <span>出力用紙の構成</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'questions_only', label: '問題のみ' },
+                          { id: 'questions_and_answers', label: '問題＋解答' },
+                          { id: 'full_with_answer_sheet', label: '解答用紙付' },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isGeneratingPdf}
+                          onClick={() => setOutputBundleMode(opt.id)}
+                          className={`px-1.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                            outputBundleMode === opt.id
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
+                      {outputBundleMode === 'full_with_answer_sheet'
+                        ? '問題用紙の後に独立した解答用紙(マーク/記述)と解答解説を出力します。'
+                        : outputBundleMode === 'questions_and_answers'
+                        ? '問題用紙の末尾に採点・復習用の解答解説ページを付けます。'
+                        : '問題用紙のみを出力します。'}
+                    </p>
+                  </div>
 
-              {/* Checkboxes count */}
-              <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <CheckSquare className="w-3.5 h-3.5 text-purple-500" />
-                  <span>チェック欄</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      { id: 0, label: 'なし' },
-                      { id: 1, label: '1枠 (□)' },
-                      { id: 3, label: '3枠 (□□□)' },
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isGeneratingPdf}
-                      onClick={() => setCheckboxCount(opt.id)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                        checkboxCount === opt.id
-                          ? 'bg-purple-600 text-white'
-                          : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
-                  周回記録や小テストの採点チェック用ボックスを配置します。
-                </p>
-              </div>
+                  {/* Time Limit, Passing Line & Choice Reshuffle */}
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Clock className="w-3.5 h-3.5 text-purple-500" />
+                        <span>制限時間・合格ライン</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isGeneratingPdf}
+                        onClick={() => setTestSeed(s => s + 1)}
+                        className="px-2 py-1 rounded-lg border border-purple-300 dark:border-purple-700 bg-white dark:bg-[#161024] text-[10px] font-bold text-purple-700 dark:text-purple-200 flex items-center gap-1 cursor-pointer hover:border-purple-500"
+                        title="選択肢や語群の並びを再抽選します"
+                      >
+                        <Shuffle className="w-3 h-3" />
+                        <span>再抽選</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={timeLimitMinutes}
+                        disabled={isGeneratingPdf}
+                        onChange={e => setTimeLimitMinutes(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[11px] font-bold outline-none"
+                      >
+                        <option value={0}>時間目安: 非表示</option>
+                        <option value={3}>目安: 3分</option>
+                        <option value={5}>目安: 5分</option>
+                        <option value={10}>目安: 10分</option>
+                        <option value={15}>目安: 15分</option>
+                        <option value={20}>目安: 20分</option>
+                        <option value={30}>目安: 30分</option>
+                      </select>
+                      <select
+                        value={passingScorePercent}
+                        disabled={isGeneratingPdf}
+                        onChange={e => setPassingScorePercent(Number(e.target.value))}
+                        className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[11px] font-bold outline-none"
+                      >
+                        <option value={0}>合格ライン: 非表示</option>
+                        <option value={70}>合格: 70%</option>
+                        <option value={80}>合格: 80%</option>
+                        <option value={90}>合格: 90%</option>
+                      </select>
+                    </div>
+                    <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
+                      ヘッダーに制限時間と目標点を表示し、選択肢の順番をいつでも再抽選できます。
+                    </p>
+                  </div>
 
-              {/* Meaning Count */}
-              <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <FileText className="w-3.5 h-3.5 text-purple-500" />
-                  <span>意味の収録数</span>
+                  {/* Answer Key Customization */}
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <EyeOff className="w-3.5 h-3.5 text-rose-500" />
+                      <span>解答ページの赤シート・補足</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'off', label: 'OFF' },
+                          { id: 'bold_only', label: '解答+太字' },
+                          { id: 'all', label: '全体赤字' },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isGeneratingPdf || outputBundleMode === 'questions_only'}
+                          onClick={() => setRedSheetMode(opt.id)}
+                          className={`px-1.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                            redSheetMode === opt.id
+                              ? opt.id === 'off'
+                                ? 'bg-purple-600 text-white'
+                                : 'bg-rose-600 text-white'
+                              : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        disabled={isGeneratingPdf || outputBundleMode === 'questions_only'}
+                        onClick={() => setAnswerIncludeExamples(v => !v)}
+                        className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                          answerIncludeExamples
+                            ? 'bg-purple-600 border-purple-600 text-white'
+                            : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
+                        }`}
+                      >
+                        {answerIncludeExamples ? '✓' : '＋'} 例文・和訳
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isGeneratingPdf || outputBundleMode === 'questions_only'}
+                        onClick={() => setAnswerIncludeNotes(v => !v)}
+                        className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                          answerIncludeNotes
+                            ? 'bg-purple-600 border-purple-600 text-white'
+                            : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
+                        }`}
+                      >
+                        {answerIncludeNotes ? '✓' : '＋'} 覚え方・メモ
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    [
-                      { id: 1, label: '第1のみ' },
-                      { id: 2, label: '最大2件' },
-                      { id: 99, label: 'すべて' },
-                    ] as const
-                  ).map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={isGeneratingPdf}
-                      onClick={() => setMeaningLimit(opt.id)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
-                        meaningLimit === opt.id
-                          ? 'bg-purple-600 text-white'
-                          : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
-                  多義語を核の意味だけに絞るか、全意味を出力するか選べます。
-                </p>
-              </div>
-            </div>
 
-            {/* Individual Content Toggles */}
-            <div className="flex flex-wrap gap-1.5">
-              {contentToggles
-                .filter(t => !t.testHidden)
-                .map(t => (
-                  <button
-                    key={t.label}
-                    type="button"
+                {/* Cloze Hint Customization Banner (when cloze active) */}
+                {hasClozeActive && (
+                  <div className="p-3 rounded-2xl border border-purple-300/80 dark:border-purple-700/70 bg-purple-50/70 dark:bg-[#251B3D] space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-xs font-bold flex items-center gap-1.5 text-purple-900 dark:text-purple-200">
+                        <HelpCircle className="w-3.5 h-3.5 text-purple-600 dark:text-purple-300" />
+                        <span>例文穴埋めテストのヒント・語群設定</span>
+                      </div>
+                      <span className="text-[11px] font-mono text-[#5D4B7A] dark:text-purple-300 tabular-nums">
+                        範囲内の例文あり: {wordsWithExampleCount} / {scopedBeforeClozeFilter} 語
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          {
+                            label: '日本語訳ヒントを表示',
+                            checked: clozeShowJp,
+                            toggle: () => setClozeShowJp(v => !v),
+                          },
+                          {
+                            label: '頭文字＋文字数ヒント (記述用)',
+                            checked: clozeShowInitialHint,
+                            toggle: () => setClozeShowInitialHint(v => !v),
+                          },
+                          {
+                            label: '語群ボックスを大問冒頭に出す',
+                            checked: clozeShowWordBank,
+                            toggle: () => setClozeShowWordBank(v => !v),
+                          },
+                          {
+                            label: isPureClozeMode
+                              ? '例文のない単語を除外する'
+                              : '例文のない単語を除外 (穴埋め向け)',
+                            checked: clozeSkipWithoutExample,
+                            toggle: () => setClozeSkipWithoutExample(v => !v),
+                          },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          disabled={isGeneratingPdf}
+                          onClick={opt.toggle}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                            opt.checked
+                              ? 'bg-purple-600 border-purple-600 text-white shadow-xs'
+                              : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
+                          }`}
+                        >
+                          <span>{opt.checked ? '✓' : '＋'}</span>
+                          <span>{opt.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Secondary Test Options (Checkboxes, Meaning Limit, Common Toggles) */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {commonToggles
+                    .filter(t => !t.studyOnly)
+                    .map(t => (
+                      <button
+                        key={t.label}
+                        type="button"
+                        disabled={isGeneratingPdf}
+                        onClick={t.toggle}
+                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                          t.checked
+                            ? 'bg-purple-600 border-purple-600 text-white shadow-xs'
+                            : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
+                        }`}
+                      >
+                        <span>{t.checked ? '✓' : '＋'}</span>
+                        <span>{t.label}</span>
+                      </button>
+                    ))}
+
+                  <select
+                    value={checkboxCount}
                     disabled={isGeneratingPdf}
-                    onClick={t.toggle}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                      t.checked
-                        ? 'bg-purple-600 border-purple-600 text-white shadow-xs'
-                        : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
-                    }`}
+                    onChange={e => setCheckboxCount(Number(e.target.value) as CheckboxCountMode)}
+                    className="px-3 py-1.5 rounded-xl bg-purple-50/70 dark:bg-[#251B3D] border border-purple-200 dark:border-purple-800 text-xs font-bold outline-none"
                   >
-                    <span>{t.checked ? '✓' : '＋'}</span>
-                    <span>{t.label}</span>
-                  </button>
-                ))}
-            </div>
+                    <option value={0}>チェック欄: なし</option>
+                    <option value={1}>チェック欄: 1枠 (□)</option>
+                    <option value={3}>チェック欄: 3枠 (□□□)</option>
+                  </select>
+
+                  <select
+                    value={meaningLimit}
+                    disabled={isGeneratingPdf}
+                    onChange={e => setMeaningLimit(Number(e.target.value) as MeaningLimitMode)}
+                    className="px-3 py-1.5 rounded-xl bg-purple-50/70 dark:bg-[#251B3D] border border-purple-200 dark:border-purple-800 text-xs font-bold outline-none"
+                  >
+                    <option value={1}>意味出題数: 第1のみ</option>
+                    <option value={2}>意味出題数: 最大2件</option>
+                    <option value={99}>意味出題数: すべて</option>
+                  </select>
+                </div>
+              </div>
+            ) : (
+              /* Study Sheet Mode Controls */
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <EyeOff className="w-3.5 h-3.5 text-rose-500" />
+                      <span>赤シート対応カラー</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'off', label: 'OFF' },
+                          { id: 'bold_only', label: '太字のみ赤' },
+                          { id: 'all', label: '意味全体赤' },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isGeneratingPdf}
+                          onClick={() => setRedSheetMode(opt.id)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                            redSheetMode === opt.id
+                              ? opt.id === 'off'
+                                ? 'bg-purple-600 text-white'
+                                : 'bg-rose-600 text-white'
+                              : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
+                      {redSheetMode === 'bold_only'
+                        ? '単語帳で太字マーカーになっている最重要箇所だけを朱色で印字します。'
+                        : redSheetMode === 'all'
+                        ? '日本語の意味・例文和訳・覚え方の全体を朱色で印字します。'
+                        : '通常の黒字・グレーで視認性重視で印字します。'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <CheckSquare className="w-3.5 h-3.5 text-purple-500" />
+                      <span>チェック欄</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 0, label: 'なし' },
+                          { id: 1, label: '1枠 (□)' },
+                          { id: 3, label: '3枠 (□□□)' },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isGeneratingPdf}
+                          onClick={() => setCheckboxCount(opt.id)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                            checkboxCount === opt.id
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
+                      周回記録やテスト前のチェック用ボックスを配置します。
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl border border-purple-200/80 dark:border-purple-800/60 bg-purple-50/40 dark:bg-[#23193A] space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold">
+                      <FileText className="w-3.5 h-3.5 text-purple-500" />
+                      <span>意味の収録数</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 1, label: '第1のみ' },
+                          { id: 2, label: '最大2件' },
+                          { id: 99, label: 'すべて' },
+                        ] as const
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={isGeneratingPdf}
+                          onClick={() => setMeaningLimit(opt.id)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                            meaningLimit === opt.id
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white dark:bg-[#161024] border border-purple-200 dark:border-purple-800 text-[#4B386B] dark:text-purple-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-[#5D4B7A] dark:text-purple-300/75 leading-snug">
+                      多義語を核の意味だけに絞るか、全意味を出力するか選べます。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {commonToggles.map(t => (
+                    <button
+                      key={t.label}
+                      type="button"
+                      disabled={isGeneratingPdf}
+                      onClick={t.toggle}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+                        t.checked
+                          ? 'bg-purple-600 border-purple-600 text-white shadow-xs'
+                          : 'bg-white dark:bg-[#161024] border-purple-200 dark:border-purple-800 text-[#5D4B7A] dark:text-purple-300'
+                      }`}
+                    >
+                      <span>{t.checked ? '✓' : '＋'}</span>
+                      <span>{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 4. Paper Preview */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
-              <span className="font-bold text-[#241738] dark:text-white">
-                PDFプレビュー（先頭サンプル · 「{effectiveTitle}」）
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-[#241738] dark:text-white flex items-center gap-1.5">
+                  <ListChecks className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                  <span>PDFプレビュー（先頭サンプル · 「{effectiveTitle}」）</span>
+                </span>
+                {isTestMode && (
+                  <div className="inline-flex items-center rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/70 dark:bg-[#251B3D] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab('questions')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        previewTab === 'questions'
+                          ? 'bg-purple-600 text-white'
+                          : 'text-[#5D4B7A] dark:text-purple-300'
+                      }`}
+                    >
+                      問題用紙
+                    </button>
+                    {outputBundleMode === 'full_with_answer_sheet' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab('answer_sheet')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                          previewTab === 'answer_sheet'
+                            ? 'bg-purple-600 text-white'
+                            : 'text-[#5D4B7A] dark:text-purple-300'
+                        }`}
+                      >
+                        解答用紙
+                      </button>
+                    )}
+                    {outputBundleMode !== 'questions_only' && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTab('answers')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                          previewTab === 'answers'
+                            ? 'bg-purple-600 text-white'
+                            : 'text-[#5D4B7A] dark:text-purple-300'
+                        }`}
+                      >
+                        解答・解説
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <span className="font-mono text-[#5D4B7A] dark:text-purple-300 tabular-nums">
                 対象 {targetWords.length}語 · A4 約{estimatedPages}ページ
               </span>
             </div>
 
-            <div className="rounded-2xl border border-purple-200 dark:border-purple-800/60 bg-slate-100 dark:bg-[#120D1D] p-3 sm:p-5 max-h-[260px] overflow-y-auto">
+            <div className="rounded-2xl border border-purple-200 dark:border-purple-800/60 bg-slate-100 dark:bg-[#120D1D] p-3 sm:p-5 max-h-[290px] overflow-y-auto">
               {targetWords.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-500">
-                  選択された範囲・フィルタに出力できる単語がありません。
+                  {hasClozeActive && clozeSkipWithoutExample && scopedBeforeClozeFilter > 0
+                    ? '選択された範囲内に例文を持つ単語がありません。「例文のない単語を除外する」をオフにするか、範囲を変更してください。'
+                    : '選択された範囲・フィルタに出力できる単語がありません。'}
                 </div>
               ) : isTestMode ? (
-                <div className="space-y-2 max-w-2xl mx-auto">
-                  {showScoreHeader && (
-                    <div className="text-[11px] font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg px-3 py-1.5">
-                      氏名: ＿＿＿＿＿＿　日付: ＿＿/＿＿　得点: ＿＿＿ / {targetWords.length}
+                previewTab === 'answer_sheet' ? (
+                  /* Separate Answer Sheet Preview */
+                  <div className="space-y-2 max-w-2xl mx-auto">
+                    <div className="text-[11px] font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+                      <span>
+                        解答用紙 · 氏名: ＿＿＿＿＿＿　得点: ＿＿＿ / {previewQuestionsFlat.length}
+                      </span>
+                      {passingScorePercent > 0 && (
+                        <span className="font-mono text-[10px] text-gray-500">
+                          合格ライン: {Math.max(1, Math.round((previewQuestionsFlat.length * passingScorePercent) / 100))}点 ({passingScorePercent}%)
+                        </span>
+                      )}
                     </div>
-                  )}
-                  {targetWords.slice(0, 5).map((w, idx) => {
-                    const entries = parseWordEntries(w);
-                    const phonetic = getWordPhonetic(w);
-                    return (
-                      <div
-                        key={w.id}
-                        className="border border-gray-300 rounded-lg bg-white px-3 py-2 text-gray-900 flex items-center justify-between gap-3"
-                      >
-                        <div className="w-[48%] min-w-0">
-                          <div className="flex items-baseline gap-2 flex-wrap">
-                            <span className="font-mono text-[10px] font-bold text-gray-500">
-                              {showWordId ? `No.${w.id}` : `(${idx + 1})`}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {previewQuestionsFlat.slice(0, 12).map(q => {
+                        const isChoice = TEST_FORMAT_META[q.format].isChoice;
+                        return (
+                          <div
+                            key={q.qIndex}
+                            className="border border-gray-300 rounded-lg bg-white px-3 py-2 text-gray-900 flex items-center justify-between gap-2"
+                          >
+                            <span className="font-mono text-[11px] font-bold text-gray-700 shrink-0">
+                              ({q.qIndex})
                             </span>
-                            {layoutMode === 'test_en_to_jp' ? (
-                              <>
-                                <span className="text-sm font-extrabold text-gray-950">
-                                  {stripWordMarkup(w.word)}
-                                </span>
-                                {showPhonetics && phonetic && (
-                                  <span className="font-ipa text-[10px] text-gray-600">
-                                    {phonetic}
+                            {isChoice ? (
+                              <div className="flex items-center gap-2">
+                                {(['A', 'B', 'C', 'D'] as const).map(letter => (
+                                  <span
+                                    key={letter}
+                                    className="inline-flex items-center justify-center w-6 h-5 rounded-full border border-gray-400 font-mono text-[10px] font-bold text-gray-700"
+                                  >
+                                    {letter}
                                   </span>
-                                )}
-                              </>
-                            ) : (
-                              <div className="text-[11px] space-y-0.5">
-                                {entries.slice(0, meaningLimit).map(entry => (
-                                  <div key={entry.index}>
-                                    {entry.circledNum && (
-                                      <span className="font-bold mr-1">{entry.circledNum}</span>
-                                    )}
-                                    {showPosTags && entry.posTag && (
-                                      <span className="font-mono text-[10px] font-bold mr-1">
-                                        {entry.posTag}
-                                      </span>
-                                    )}
-                                    <span>{stripWordMarkup(entry.meaningText)}</span>
-                                  </div>
                                 ))}
+                              </div>
+                            ) : (
+                              <div className="flex-1 flex flex-col items-stretch">
+                                <span className="text-[9px] text-gray-400 leading-none mb-1.5">
+                                  {TEST_FORMAT_META[q.format].shortLabel}
+                                </span>
+                                <div className="border-b border-gray-400 w-full" />
                               </div>
                             )}
                           </div>
-                        </div>
-                        <div className="flex-1 flex items-end gap-2">
-                          <div className="flex-1 border-b border-gray-400 pb-1 text-[10px] text-gray-500">
-                            {layoutMode === 'test_en_to_jp' && showPosTags && entries[0]?.posTag
-                              ? entries[0].posTag
-                              : layoutMode === 'test_jp_to_en' && showPhonetics && phonetic
-                              ? phonetic
-                              : '\u00A0'}
-                          </div>
-                          {checkboxCount > 0 && (
-                            <div className="flex items-center gap-0.5 shrink-0">
-                              {Array.from({ length: checkboxCount }).map((_, ci) => (
-                                <span
-                                  key={ci}
-                                  className="inline-block w-3 h-3 border border-gray-400 rounded-[2px]"
-                                />
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {includeAnswerKey && (
-                    <div className="text-center text-[11px] font-semibold text-purple-700 pt-1">
-                      ＋ 末尾に解答一覧ページが追加されます（赤シート設定対応）
+                        );
+                      })}
                     </div>
-                  )}
-                </div>
+                    {previewQuestionsFlat.length > 12 && (
+                      <div className="text-center text-[10px] font-mono text-gray-500">
+                        ...全 {previewQuestionsFlat.length} 問分の解答欄が出力されます
+                      </div>
+                    )}
+                  </div>
+                ) : previewTab === 'answers' ? (
+                  /* Answer Key Preview (Red Sheet + Examples + Notes) */
+                  <div className="space-y-2 max-w-2xl mx-auto">
+                    <div
+                      className={`text-[10px] font-semibold px-1 ${
+                        redSheetMode === 'off' ? 'text-gray-600' : 'text-[#e11d48]'
+                      }`}
+                    >
+                      {redSheetMode === 'off'
+                        ? '※ すべての解答と解説を表示しています。'
+                        : '※ 赤シート対応カラーで解答を印字します（PDF上で赤シートで隠して復習可能）。'}
+                    </div>
+                    <div
+                      className={
+                        answerIncludeExamples || answerIncludeNotes
+                          ? 'space-y-2'
+                          : 'grid grid-cols-1 sm:grid-cols-2 gap-2'
+                      }
+                    >
+                      {previewQuestionsFlat.slice(0, 6).map(q => {
+                        const answerStr = renderPreviewAnswerText(q);
+                        const insights = answerIncludeNotes ? getWordInsights(q.word) : null;
+                        const note = answerIncludeNotes ? userNotes[q.word.id] : '';
+                        return (
+                          <div
+                            key={q.qIndex}
+                            className="border border-gray-300 rounded-lg bg-white p-2.5 text-gray-900 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono text-[10px] font-extrabold text-gray-500">
+                                  ({q.qIndex})
+                                </span>
+                                {q.correctChoiceLabel && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-extrabold text-white ${
+                                      redSheetMode === 'off' ? 'bg-gray-900' : 'bg-[#e11d48]'
+                                    }`}
+                                  >
+                                    {q.correctChoiceLabel}
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-xs font-extrabold truncate ${
+                                    redSheetMode === 'off' ? 'text-gray-950' : 'text-[#e11d48]'
+                                  }`}
+                                >
+                                  {answerStr}
+                                </span>
+                              </div>
+                              {showWordId && (
+                                <span className="font-mono text-[10px] text-gray-400 shrink-0">
+                                  No.{q.word.id}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="text-[11px] leading-snug">
+                              <PdfStyledText text={q.meaningPromptRaw} redMode={redSheetMode} />
+                            </div>
+
+                            {answerIncludeExamples && q.hasExample && q.clozeFullEnRaw && (
+                              <div className="pt-1 border-t border-gray-200 text-[10px] space-y-0.5">
+                                <div className="text-gray-800">
+                                  <PdfStyledText
+                                    text={q.clozeFullEnRaw}
+                                    redMode={redSheetMode === 'off' ? 'off' : 'bold_only'}
+                                  />
+                                </div>
+                                {q.clozeJpRaw && (
+                                  <div>
+                                    <PdfStyledText
+                                      text={q.clozeJpRaw}
+                                      redMode={redSheetMode}
+                                      isExampleJp={true}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {answerIncludeNotes && (insights?.memoryTip || note) && (
+                              <div className="text-[10px] text-gray-600">
+                                {[
+                                  insights?.memoryTip ? `覚え方: ${insights.memoryTip}` : '',
+                                  note ? `メモ: ${note}` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' / ')}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  /* Question Sheet Preview */
+                  <div className="space-y-2.5 max-w-2xl mx-auto">
+                    {(showScoreHeader || timeLimitMinutes > 0 || passingScorePercent > 0) && (
+                      <div className="text-[11px] font-semibold text-gray-700 bg-white border border-gray-300 rounded-lg px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+                        <span>
+                          {showScoreHeader
+                            ? `氏名: ＿＿＿＿＿＿　日付: ＿＿/＿＿　得点: ＿＿＿ / ${previewQuestionsFlat.length}`
+                            : `全 ${previewQuestionsFlat.length} 問`}
+                        </span>
+                        <span className="font-mono text-[10px] text-gray-500">
+                          {[
+                            timeLimitMinutes > 0 ? `目安 ${timeLimitMinutes}分` : '',
+                            passingScorePercent > 0
+                              ? `合格 ${Math.max(
+                                  1,
+                                  Math.round((previewQuestionsFlat.length * passingScorePercent) / 100)
+                                )}点`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    )}
+
+                    {(() => {
+                      let remainingSample = 6;
+                      return previewSections.map(sec => {
+                        if (remainingSample <= 0) return null;
+                        const slice = sec.questions.slice(0, remainingSample);
+                        remainingSample -= slice.length;
+                        return (
+                          <div key={sec.sectionIndex} className="space-y-2">
+                            {(layoutMode === 'mixed_comprehensive' || previewSections.length > 1) && (
+                              <div className="px-3 py-1.5 rounded-lg bg-gray-200/80 border border-gray-300 text-gray-900">
+                                <div className="text-[11px] font-extrabold">
+                                  大問 {sec.sectionIndex}：{sec.title}（{sec.questions.length}問）
+                                </div>
+                                <div className="text-[10px] text-gray-600">{sec.instruction}</div>
+                              </div>
+                            )}
+
+                            {sec.wordBank.length > 0 && (
+                              <div className="p-2.5 rounded-lg bg-gray-50 border border-gray-300 space-y-1.5">
+                                <div className="text-[10px] font-bold text-gray-700">
+                                  【語群】空欄に入る語を選びなさい
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {sec.wordBank.slice(0, 14).map((word, wi) => (
+                                    <span
+                                      key={wi}
+                                      className="px-2 py-0.5 rounded border border-gray-300 bg-white text-[10px] font-bold text-gray-900"
+                                    >
+                                      {word}
+                                    </span>
+                                  ))}
+                                  {sec.wordBank.length > 14 && (
+                                    <span className="text-[10px] text-gray-500 self-center">
+                                      ...他 {sec.wordBank.length - 14}語
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {slice.map(q => {
+                              if (q.format === 'cloze_write' || q.format === 'cloze_choice') {
+                                const blankedText =
+                                  clozeShowInitialHint && q.format === 'cloze_write'
+                                    ? q.clozeBlankedEn.replace('________', `[ ${q.clozeInitialHint} ]`)
+                                    : q.clozeBlankedEn;
+                                return (
+                                  <div
+                                    key={q.qIndex}
+                                    className="border border-gray-300 rounded-lg bg-white px-3 py-2 text-gray-900 space-y-1.5"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="flex items-start gap-2 min-w-0">
+                                        <span className="font-mono text-[10px] font-extrabold text-gray-600 pt-0.5 shrink-0">
+                                          ({q.qIndex})
+                                        </span>
+                                        <div className="space-y-0.5">
+                                          <div className="text-xs font-medium text-gray-950 leading-snug">
+                                            {blankedText}
+                                          </div>
+                                          {clozeShowJp && q.clozeJpRaw && (
+                                            <div className="text-[10px] text-gray-600">
+                                              {stripWordMarkup(q.clozeJpRaw)}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                      {showWordId && (
+                                        <span className="font-mono text-[10px] text-gray-400 shrink-0">
+                                          No.{q.word.id}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {q.format === 'cloze_choice' ? (
+                                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 pl-6 text-[11px]">
+                                        {q.choices.map(c => (
+                                          <div key={c.label} className="truncate">
+                                            <span className="font-mono font-extrabold mr-1">{c.label}.</span>
+                                            <span className="font-semibold">{c.text}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <div className="pl-6 flex items-center gap-2 text-[10px] text-gray-500">
+                                        <span>解答:</span>
+                                        <div className="w-44 border-b border-gray-400" />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              }
+
+                              if (q.format === 'mc_en_to_jp' || q.format === 'mc_jp_to_en') {
+                                return (
+                                  <div
+                                    key={q.qIndex}
+                                    className="border border-gray-300 rounded-lg bg-white px-3 py-2 text-gray-900 space-y-1.5"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="flex items-baseline gap-2 min-w-0">
+                                        <span className="font-mono text-[10px] font-extrabold text-gray-600 shrink-0">
+                                          ({q.qIndex})
+                                        </span>
+                                        {q.format === 'mc_en_to_jp' ? (
+                                          <div className="flex items-baseline gap-2 flex-wrap">
+                                            <span className="text-sm font-extrabold text-gray-950">
+                                              {q.baseWordText}
+                                            </span>
+                                            {q.phoneticText && (
+                                              <span className="font-ipa text-[10px] text-gray-600">
+                                                {q.phoneticText}
+                                              </span>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <div className="text-[11px] font-medium text-gray-900">
+                                            {stripWordMarkup(q.meaningPromptRaw)}
+                                          </div>
+                                        )}
+                                      </div>
+                                      {showWordId && (
+                                        <span className="font-mono text-[10px] text-gray-400 shrink-0">
+                                          No.{q.word.id}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 pl-6 text-[11px]">
+                                      {q.choices.map(c => (
+                                        <div key={c.label} className="truncate">
+                                          <span className="font-mono font-extrabold mr-1">{c.label}.</span>
+                                          <span>{c.text}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              }
+
+                              // Written formats: test_en_to_jp, test_jp_to_en, spell_hint
+                              return (
+                                <div
+                                  key={q.qIndex}
+                                  className="border border-gray-300 rounded-lg bg-white px-3 py-2 text-gray-900 flex items-center justify-between gap-3"
+                                >
+                                  <div className="w-[48%] min-w-0">
+                                    <div className="flex items-baseline gap-2 flex-wrap">
+                                      <span className="font-mono text-[10px] font-bold text-gray-500">
+                                        {showWordId ? `(${q.qIndex}) No.${q.word.id}` : `(${q.qIndex})`}
+                                      </span>
+                                      {q.format === 'test_en_to_jp' ? (
+                                        <span className="text-sm font-extrabold text-gray-950">
+                                          {q.baseWordText}
+                                        </span>
+                                      ) : (
+                                        <span className="text-[11px] font-medium text-gray-900">
+                                          {stripWordMarkup(q.meaningPromptRaw)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex-1 flex items-end gap-2">
+                                    <div className="flex-1 border-b border-gray-400 pb-0.5 text-[10px] text-gray-600 truncate">
+                                      {q.format === 'spell_hint' ? (
+                                        <span className="font-mono font-semibold">{q.spellHintText}</span>
+                                      ) : q.format === 'test_en_to_jp' ? (
+                                        [q.posTag, q.phoneticText].filter(Boolean).join(' ') || '\u00A0'
+                                      ) : (
+                                        q.phoneticText || '\u00A0'
+                                      )}
+                                    </div>
+                                    {checkboxCount > 0 && (
+                                      <div className="flex items-center gap-0.5 shrink-0">
+                                        {Array.from({ length: checkboxCount }).map((_, ci) => (
+                                          <span
+                                            key={ci}
+                                            className="inline-block w-3 h-3 border border-gray-400 rounded-[2px]"
+                                          />
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                )
               ) : (
+                /* Study Sheet Preview */
                 <div
                   className={
                     layoutMode === 'detailed_1col'
@@ -2256,10 +1844,12 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-t border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-[#161024] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-t border-purple-100 dark:border-purple-900/50 bg-purple-50/50 dark:bg-[#161024] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="text-[11px] text-[#5D4B7A] dark:text-purple-300/80">
             {pdfProgress
               ? `PDFを作成中... (${pdfProgress.current} / ${pdfProgress.total} ページ)`
+              : isTestMode
+              ? '設定した形式でA4小テストPDFを高速生成します。'
               : 'ボタンを押すとA4複数ページのPDFを直接ダウンロードします。'}
           </div>
           <div className="flex items-center gap-2 ml-auto">
@@ -2288,7 +1878,11 @@ export const WordbookPrintModal: React.FC<WordbookPrintModalProps> = ({
               ) : (
                 <>
                   <Download className="w-4 h-4" />
-                  <span>PDFをダウンロード ({targetWords.length}語)</span>
+                  <span>
+                    {isTestMode
+                      ? `テストPDF出力 (${targetWords.length}問)`
+                      : `PDFをダウンロード (${targetWords.length}語)`}
+                  </span>
                 </>
               )}
             </button>
